@@ -176,9 +176,11 @@ where
                     systems::apply_multibody_joint_properties.in_set(RapierBevyComponentApply),
                     systems::apply_initial_rigid_body_impulses.in_set(RapierBevyComponentApply),
                     (
+                        // Pose updates use the body's current type to select a kinematic target or teleport.
                         systems::apply_rigid_body_user_changes,
                         systems::apply_physics_transform_user_changes,
                     )
+                        .chain()
                         .in_set(RapierBevyComponentApply),
                     systems::apply_soft_body_user_changes.in_set(RapierBevyComponentApply),
                     systems::apply_soft_body_cluster_changes.in_set(RapierBevyComponentApply),
@@ -199,7 +201,8 @@ where
                 (
                     systems::writeback_rigid_bodies,
                     systems::writeback_physics_transform,
-                ),
+                )
+                    .chain(),
                 // Each writeback write to different properties.
                 systems::writeback_mass_properties
                     .ambiguous_with(systems::writeback_rigid_bodies)
