@@ -23,6 +23,10 @@ bitflags::bitflags! {
         /// account for force computation between two rigid colliders.
         const COMPUTE_RIGID_IMPULSES = 0b001;
         // TODO: add a COMPUTE_SOFT_IMPULSES flag too?
+        /// A pair with one fixed collider may reuse its geometric result within Rapier's
+        /// motion bounds. The filter still runs on each pair update. Return this only
+        /// when reusing the last contact modifier result has no side effects.
+        const ALLOW_CONTACT_RECYCLING = 0b010;
     }
 }
 
@@ -349,8 +353,11 @@ impl RigidPairContacts {
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 pub(crate) struct ContactRecycleState {
-    /// Pose of the second collider relative to the first at the last full update.
+    /// Relative pose at the last full update. For a filtered fixed pair this is the
+    /// moving collider in the fixed collider's frame, regardless of broad-phase order.
     pub pos12: Pose,
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub fixed_reference: Option<FixedContactReference>,
     /// World rotation of the first collider at the last full update. The frozen world-space anchors
     /// ([`ContactData::solver_dp1`]) mean recycling must also bound each body's *absolute* rotation:
     /// rotating rigidly together keeps the relative pose but invalidates world-frozen arms (bound: `cos Δθ > 0.98`, ~11.5°).
@@ -364,6 +371,15 @@ pub(crate) struct ContactRecycleState {
     /// precomputed at the last full update (it depends on whether the pair had
     /// active contacts, which recycling doesn't change).
     pub max_drift: Real,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+pub(crate) struct FixedContactReference {
+    pub flags: SolverFlags,
+    pub fixed_is_second: bool,
+    /// The moving body's solver anchors are relative to its center of mass.
+    pub moving_local_com: Vector,
 }
 
 /// `cos Δθ` between two world rotations (in 3D, computed from the quaternion dot

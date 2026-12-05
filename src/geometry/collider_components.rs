@@ -35,6 +35,10 @@ bitflags::bitflags! {
         /// following its particles): BF & NF updates, no NF pair workspace invalidation, never
         /// recycled.
         const DEFORMED = 1 << 9;
+        /// Contact material or hook configuration changed.
+        const CONTACT_PROPERTIES = 1 << 10; // NF update.
+        /// The collider's contact skin expands both its broad-phase and contact bounds.
+        const CONTACT_SKIN = 1 << 11; // BF & NF updates.
     }
 }
 
@@ -52,7 +56,8 @@ impl ColliderChanges {
                 | ColliderChanges::POSITION
                 | ColliderChanges::SHAPE
                 | ColliderChanges::ENABLED_OR_DISABLED
-                | ColliderChanges::DEFORMED,
+                | ColliderChanges::DEFORMED
+                | ColliderChanges::CONTACT_SKIN,
         )
     }
 

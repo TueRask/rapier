@@ -1007,6 +1007,9 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                         // SAFETY: shared atomic; claimed slots make the flag
                         // writes disjoint.
                         unsafe { &*ctx.any_ccd_active }.store(true, Ordering::Relaxed);
+                    } else if rb.ccd.ccd_enabled {
+                        // Test relative motion after workers have finished writing every pose.
+                        unsafe { &*ctx.any_slow_bullet }.store(true, Ordering::Relaxed);
                     }
                 } else {
                     rb.ccd_vels = RigidBodyVelocity::zero();

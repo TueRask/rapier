@@ -587,6 +587,7 @@ impl StagedIslandSolver {
         #[cfg(feature = "dim3")]
         self.any_gyroscopic.store(false, Ordering::Relaxed);
         self.any_ccd_active.store(false, Ordering::Relaxed);
+        self.any_slow_bullet.store(false, Ordering::Relaxed);
         // Seed the restitution-pass gate with the generic constraints' contribution (built
         // serially above); the workers OR in the SIMD chunks' contribution during the
         // constraint-generation stage.
@@ -650,6 +651,7 @@ impl StagedIslandSolver {
             #[cfg(feature = "dim3")]
             any_gyroscopic: &self.any_gyroscopic as *const _,
             any_ccd_active: &self.any_ccd_active as *const _,
+            any_slow_bullet: &self.any_slow_bullet as *const _,
             any_bouncy: &self.any_bouncy as *const _,
         };
 
@@ -691,10 +693,15 @@ impl StagedIslandSolver {
         // Publish the fused post-solve CCD activation verdict. Multibody link bodies skip the
         // fused flag computation (separate writeback), so their presence invalidates it and
         // the pipeline falls back to its own pass.
-        self.post_solve_ccd_active = self
-            .velocity_solver
-            .multibody_roots
-            .is_empty()
-            .then(|| self.any_ccd_active.load(Ordering::Relaxed));
+        self.post_solve_ccd_active = self.velocity_solver.multibody_roots.is_empty().then(|| {
+            let moving_target = self.any_slow_bullet.load(Ordering::Relaxed)
+                && crate::dynamics::CCDSolver::activate_slow_bullets(
+                    islands,
+                    bodies,
+                    base_params.dt,
+                    false,
+                );
+            self.any_ccd_active.load(Ordering::Relaxed) || moving_target
+        });
     }
 }

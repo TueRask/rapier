@@ -209,7 +209,10 @@ impl Collider {
     ///
     /// Use to opt colliders into custom collision filtering logic.
     pub fn set_active_hooks(&mut self, active_hooks: ActiveHooks) {
-        self.flags.active_hooks = active_hooks;
+        if self.flags.active_hooks != active_hooks {
+            self.flags.active_hooks = active_hooks;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// Which events are enabled for this collider.
@@ -234,7 +237,10 @@ impl Collider {
 
     /// Sets the collision types enabled for this collider.
     pub fn set_active_collision_types(&mut self, active_collision_types: ActiveCollisionTypes) {
-        self.flags.active_collision_types = active_collision_types;
+        if self.flags.active_collision_types != active_collision_types {
+            self.flags.active_collision_types = active_collision_types;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// The contact skin of this collider.
@@ -248,7 +254,10 @@ impl Collider {
     ///
     /// See the documentation of [`ColliderBuilder::contact_skin`] for details.
     pub fn set_contact_skin(&mut self, skin_thickness: Real) {
-        self.contact_skin = skin_thickness;
+        if self.contact_skin != skin_thickness {
+            self.contact_skin = skin_thickness;
+            self.changes.insert(ColliderChanges::CONTACT_SKIN);
+        }
     }
 
     /// The friction coefficient of this collider (how "slippery" it is).
@@ -265,7 +274,10 @@ impl Collider {
     /// Controls how much this surface resists sliding. Higher values = more grip.
     /// Works with other collider's friction via the combine rule.
     pub fn set_friction(&mut self, coefficient: Real) {
-        self.material.friction = coefficient
+        if self.material.friction != coefficient {
+            self.material.friction = coefficient;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// The combine rule used by this collider to combine its friction
@@ -279,7 +291,10 @@ impl Collider {
     /// coefficient with the friction coefficient of the other collider it
     /// is in contact with.
     pub fn set_friction_combine_rule(&mut self, rule: CoefficientCombineRule) {
-        self.material.friction_combine_rule = rule;
+        if self.material.friction_combine_rule != rule {
+            self.material.friction_combine_rule = rule;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// The restitution coefficient of this collider (how "bouncy" it is).
@@ -297,7 +312,10 @@ impl Collider {
     /// Controls how much velocity is preserved after impact. Higher values = more bounce.
     /// Works with other collider's restitution via the combine rule.
     pub fn set_restitution(&mut self, coefficient: Real) {
-        self.material.restitution = coefficient
+        if self.material.restitution != coefficient {
+            self.material.restitution = coefficient;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// The combine rule used by this collider to combine its restitution
@@ -311,7 +329,10 @@ impl Collider {
     /// coefficient with the restitution coefficient of the other collider it
     /// is in contact with.
     pub fn set_restitution_combine_rule(&mut self, rule: CoefficientCombineRule) {
-        self.material.restitution_combine_rule = rule;
+        if self.material.restitution_combine_rule != rule {
+            self.material.restitution_combine_rule = rule;
+            self.changes.insert(ColliderChanges::CONTACT_PROPERTIES);
+        }
     }
 
     /// Sets the total force magnitude beyond which a contact force event can be emitted.

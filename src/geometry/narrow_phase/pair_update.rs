@@ -12,6 +12,7 @@ use crate::dynamics::{
     CoefficientCombineRule, ImpulseJointSet, MultibodyJointSet, RigidBodyDominance, RigidBodySet,
     RigidBodyType,
 };
+use crate::geometry::contact_pair::FixedContactReference;
 use crate::geometry::{
     BoundingVolume, ColliderChanges, ColliderSet, ContactData, ContactManifoldData, ContactPair,
     SolverContact, SolverFlags,
@@ -64,6 +65,64 @@ pub(super) const OUTCOME_FULL_COMPOSITE: u8 = 5;
 // incremental reconcile needs, so the graph must be rebuilt from scratch (rare).
 pub(super) const OUTCOME_CLEARED_IN_GRAPH: u8 = 6;
 
+#[cfg(feature = "dim3")]
+fn mesh_outside_fixed_surface(
+    fixed: &crate::geometry::Collider,
+    moving: &crate::geometry::Collider,
+    prediction: Real,
+    dispatcher: &dyn PersistentQueryDispatcher<ContactManifoldData, ContactData>,
+) -> bool {
+    let (Some(surface), Some(hull)) = (fixed.shape.as_trimesh(), moving.shape.as_trimesh()) else {
+        return false;
+    };
+    // Expand the moving hull's local bounding box by the full narrow-phase
+    // prediction (including both skins). If no terrain triangle intersects
+    // this box, none can produce a contact with a triangle of the hull.
+    let hull_pose = fixed.pos.inv_mul(&moving.pos);
+    let bounds = hull.local_aabb();
+    let coordinate_scale = hull_pose.translation.abs().max_element()
+        + bounds.mins.abs().max(bounds.maxs.abs()).max_element();
+    // Round outwards when rotating and translating a box in patch coordinates.
+    let padding =
+        crate::math::Vector::splat(prediction + 16.0 * Real::EPSILON * (1.0 + coordinate_scale));
+    let disjoint = |bounds: parry::bounding_volume::Aabb| {
+        let cuboid = parry::shape::Cuboid::new(bounds.half_extents() + padding);
+        dispatcher
+            .intersection_test(
+                &hull_pose.prepend_translation(bounds.center()),
+                surface,
+                &cuboid,
+            )
+            .is_ok_and(|hit| !hit.intersecting)
+    };
+    if disjoint(bounds) {
+        return true;
+    }
+
+    // A large hull box can touch the surface at an empty corner. Let a few
+    // existing hull BVH nodes disprove contact before expanding triangle pairs.
+    // A candidate leaf or exhausted budget always falls back to native manifolds.
+    use parry::partitioning::TraversalAction;
+    let mut remaining = 16;
+    let mut separated = true;
+    hull.bvh().traverse(|node| {
+        if remaining == 0 {
+            separated = false;
+            return TraversalAction::EarlyExit;
+        }
+        remaining -= 1;
+        if disjoint(node.aabb()) {
+            TraversalAction::Prune
+        } else if node.is_leaf() {
+            separated = false;
+            TraversalAction::EarlyExit
+        } else {
+            TraversalAction::Continue
+        }
+    });
+    separated
+}
+
 /// The per-pair contact update shared by `NarrowPhase::compute_contacts`'
 /// single-threaded and parallel dispatch paths; returns an `OUTCOME_*` tag.
 #[allow(clippy::too_many_arguments)]
@@ -112,18 +171,33 @@ pub(super) fn process_pair(
     // Contact recycling: if the relative pose barely moved since the
     // last full update, skip contact determination entirely. Must run before the
     // `has_any_active_contact` walk below (whose result recycling cannot change).
-    if contact_recycle_distance > 0.0 {
+    let active_hooks = co1.flags.active_hooks | co2.flags.active_hooks;
+    let recycle_if_stable = |pair: &ContactPair, fixed_reference: Option<FixedContactReference>| {
+        if contact_recycle_distance <= 0.0 {
+            return None;
+        }
         if let Some(state) = pair.rigid().and_then(|r| r.recycle_state.as_ref()) {
-            // Anything beyond a position change (shape, groups, type,
-            // enabled flag, ...) requires a full update, as do pairs
-            // relying on per-step user hooks.
+            if state.fixed_reference != fixed_reference {
+                return None;
+            }
+            if let Some(reference) = fixed_reference {
+                // The solver stores the fixed side's anchors in world coordinates.
+                // Even a common teleport that preserves the relative pose moves them.
+                let fixed = if reference.fixed_is_second { co2 } else { co1 };
+                if fixed.changes.contains(ColliderChanges::POSITION) {
+                    return None;
+                }
+            }
+            // Shape, parent, group, type and enabled changes require a full update.
             let recycle_safe = ColliderChanges::IN_MODIFIED_SET
                 | ColliderChanges::POSITION
                 | ColliderChanges::LOCAL_MASS_PROPERTIES;
-            let hooks_involved = !(co1.flags.active_hooks | co2.flags.active_hooks).is_empty();
-
-            if ((co1.changes | co2.changes) & !recycle_safe).is_empty() && !hooks_involved {
-                let pos12 = co1.pos.inv_mul(&co2.pos);
+            if ((co1.changes | co2.changes) & !recycle_safe).is_empty() {
+                let pos12 = if fixed_reference.is_some_and(|f| f.fixed_is_second) {
+                    co2.pos.inv_mul(&co1.pos)
+                } else {
+                    co1.pos.inv_mul(&co2.pos)
+                };
                 // Conservative bound on how far any contact point moved in
                 // the pair's local space since the last full update (chord
                 // form, no `atan2`; see `relative_pose_drift`).
@@ -143,6 +217,16 @@ pub(super) fn process_pair(
                         ));
 
                 if drift <= state.max_drift && rot_cos > 0.98 {
+                    // A stored point outside the unconditional contact range can enter or
+                    // leave the solver on velocity alone, even at exactly the same pose.
+                    if pair.solver_manifolds().iter().any(|manifold| {
+                        manifold.points.iter().any(|point| {
+                            point.dist - co1.contact_skin() - co2.contact_skin()
+                                >= prediction_distance
+                        })
+                    }) {
+                        return None;
+                    }
                     // Recycling can't change the qualified-manifold count: only recompute
                     // a count-cleared hint (pair slept, or state was deserialized).
                     // SAFETY: each pair is processed at most once per update (disjoint slots).
@@ -164,13 +248,19 @@ pub(super) fn process_pair(
                             *hint & PAIR_HINT_DYN_BIT != 0 && *hint & PAIR_HINT_COUNT_MASK != 0;
                     }
 
-                    return if requalified {
+                    return Some(if requalified {
                         OUTCOME_RECYCLED_REQUALIFIED
                     } else {
                         OUTCOME_RECYCLED
-                    };
+                    });
                 }
             }
+        }
+        None
+    };
+    if active_hooks.is_empty() {
+        if let Some(outcome) = recycle_if_stable(pair, None) {
+            return outcome;
         }
     }
 
@@ -194,7 +284,6 @@ pub(super) fn process_pair(
         let rb_type1 = rb1.map(|rb| rb.body_type).unwrap_or(RigidBodyType::Fixed);
         let rb_type2 = rb2.map(|rb| rb.body_type).unwrap_or(RigidBodyType::Fixed);
 
-        #[cfg(feature = "dim3")]
         let soft_surface_pair =
             co1.deformable_mesh_ref.is_some() || co2.deformable_mesh_ref.is_some();
         let two_soft_surfaces =
@@ -279,8 +368,6 @@ pub(super) fn process_pair(
             break 'emit_events;
         }
 
-        let active_hooks = co1.flags.active_hooks | co2.flags.active_hooks;
-
         let mut solver_flags = if active_hooks.contains(ActiveHooks::FILTER_CONTACT_PAIRS) {
             let context = PairFilterContext {
                 bodies,
@@ -355,6 +442,48 @@ pub(super) fn process_pair(
             prediction_distance + contact_skin_sum + soft_body_prediction
         };
 
+        // Keep the accepted filter result even when a separated pair has no manifolds.
+        // Fast speculative contacts depend on the velocity this step, even at the
+        // same pose. Only cache ordinary prediction distances in the fixed frame.
+        let filtered_fixed_pair = !soft_surface_pair
+            && solver_flags.contains(SolverFlags::ALLOW_CONTACT_RECYCLING)
+            && rb_type1.is_fixed() != rb_type2.is_fixed();
+        let fixed_reference = if filtered_fixed_pair
+            && effective_prediction_distance <= prediction_distance + contact_skin_sum
+        {
+            Some(FixedContactReference {
+                flags: solver_flags,
+                fixed_is_second: rb_type2.is_fixed(),
+                moving_local_com: if rb_type2.is_fixed() { rb1 } else { rb2 }
+                    .unwrap()
+                    .local_center_of_mass(),
+            })
+        } else {
+            None
+        };
+        if fixed_reference.is_some()
+            && let Some(outcome) = recycle_if_stable(pair, fixed_reference)
+        {
+            return outcome;
+        }
+
+        #[cfg(feature = "dim3")]
+        let separated = filtered_fixed_pair && {
+            let (fixed, moving) = if rb_type1.is_fixed() {
+                (co1, co2)
+            } else {
+                (co2, co1)
+            };
+            mesh_outside_fixed_surface(
+                fixed,
+                moving,
+                effective_prediction_distance,
+                query_dispatcher,
+            )
+        };
+        #[cfg(not(feature = "dim3"))]
+        let separated = false;
+
         outcome = OUTCOME_FULL;
         let friction = CoefficientCombineRule::combine(
             co1.material.friction,
@@ -424,6 +553,11 @@ pub(super) fn process_pair(
          */
         let (collider1, collider2) = (pair.collider1, pair.collider2);
 
+        // A warm witness outside prediction can generate an impulse this tick on velocity alone.
+        let skip_mesh_query = separated && !pair.manifolds().iter().any(|m| !m.points.is_empty());
+        if skip_mesh_query && clear_filtered_pair(pair) {
+            outcome = OUTCOME_CLEARED_IN_GRAPH;
+        }
         let Some(rigid) = pair.rigid_mut() else {
             break 'emit_events;
         };
@@ -436,14 +570,16 @@ pub(super) fn process_pair(
         }
 
         // Rigid-vs-rigid and soft-vs-rigid collisions.
-        let _ = query_dispatcher.contact_manifolds(
-            &pos12,
-            &*co1.shape,
-            &*co2.shape,
-            effective_prediction_distance,
-            &mut rigid.manifolds,
-            &mut rigid.workspace,
-        );
+        if !skip_mesh_query {
+            let _ = query_dispatcher.contact_manifolds(
+                &pos12,
+                &*co1.shape,
+                &*co2.shape,
+                effective_prediction_distance,
+                &mut rigid.manifolds,
+                &mut rigid.workspace,
+            );
+        }
 
         if let Some(soft) =
             soft.filter(|_| co1.deformable_mesh_ref.is_some() || co2.deformable_mesh_ref.is_some())
@@ -710,13 +846,21 @@ pub(super) fn process_pair(
             let shapes_changed =
                 (co1.changes | co2.changes).contains(crate::geometry::ColliderChanges::SHAPE);
             let max_extent = match &rigid.recycle_state {
-                Some(state) if !shapes_changed => state.max_extent,
+                Some(state) if !shapes_changed && state.fixed_reference == fixed_reference => {
+                    state.max_extent
+                }
                 _ => {
                     let origin_radius = |co: &crate::geometry::Collider| {
                         let aabb = co.shape.compute_local_aabb();
-                        aabb.mins.length().max(aabb.maxs.length())
+                        aabb.mins.abs().max(aabb.maxs.abs()).length()
                     };
-                    origin_radius(co1).max(origin_radius(co2))
+                    match fixed_reference {
+                        // Translation already includes the collider mount's motion. Only the
+                        // moving shape's radius can contribute to its rotation arc.
+                        Some(f) if f.fixed_is_second => origin_radius(co1),
+                        Some(_) => origin_radius(co2),
+                        None => origin_radius(co1).max(origin_radius(co2)),
+                    }
                 }
             };
             // A pair without contacts has an (unknown) separation larger than
@@ -728,7 +872,12 @@ pub(super) fn process_pair(
                 contact_recycle_distance.min(prediction_distance)
             };
             rigid.recycle_state = Some(crate::geometry::ContactRecycleState {
-                pos12,
+                pos12: if fixed_reference.is_some_and(|f| f.fixed_is_second) {
+                    co2.pos.inv_mul(&co1.pos)
+                } else {
+                    pos12
+                },
+                fixed_reference,
                 rot1: co1.pos.rotation,
                 rot2: co2.pos.rotation,
                 max_extent,

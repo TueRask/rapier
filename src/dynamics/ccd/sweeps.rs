@@ -3,8 +3,11 @@
 //! and the per-body continuous solve.
 
 use crate::alloc_prelude::*;
-use crate::dynamics::{RigidBody, RigidBodyHandle, RigidBodySet, SoftBodySet};
-use crate::geometry::{Collider, ColliderHandle, ColliderSet};
+use crate::dynamics::{
+    IslandManager, RigidBody, RigidBodyCcd, RigidBodyHandle, RigidBodyPosition, RigidBodySet,
+    SoftBodySet,
+};
+use crate::geometry::{Collider, ColliderHandle, ColliderSet, NarrowPhase, SolverFlags};
 use crate::math::{Pose, Real, Vector};
 use crate::parry::bounding_volume::Aabb;
 use crate::parry::bounding_volume::BoundingVolume;
@@ -16,7 +19,7 @@ use parry::query::sweep_toi::{
     Sweep, SweepCompositeFastShape, SweepToiStatus, ToiProxy, sweep_time_of_impact,
     sweep_time_of_impact_composite,
 };
-use parry::query::{NonlinearRigidMotion, QueryDispatcher};
+use parry::query::{NonlinearRigidMotion, QueryDispatcher, ShapeCastHit, ShapeCastOptions};
 use parry::shape::{Shape, TypedShape};
 
 /// Is `rb` a *fixed* CCD target? A parentless collider (`rb == None`) and a
@@ -105,9 +108,7 @@ pub(crate) fn shape_never_ccd_swept(shape: &dyn Shape) -> bool {
     )
 }
 
-/// The pose a target collider holds during the continuous pass. Targets are stationary at
-/// their end-of-step pose (static targets trivially; dynamic/kinematic targets of bullets
-/// read the — possibly already clamped — solved `next_position`).
+/// Pose for the stationary-target fast path.
 fn target_collider_pose(co: &Collider, rb: Option<&RigidBody>) -> Pose {
     match (rb, co.parent.as_ref()) {
         (Some(rb), Some(parent)) => rb.pos.next_position * parent.pos_wrt_parent,
@@ -146,7 +147,68 @@ pub(super) enum CcdTargets<'a> {
         soft: &'a [(ColliderHandle, Aabb)],
     },
     /// The full broad-phase BVH.
-    FullBvh(&'a Bvh),
+    FullBvh(&'a Bvh, &'a [MovingTarget]),
+}
+
+/// Swept bounds for moving targets live only for this CCD pass. Do not expand the
+/// world's broad phase: speculative contact pairs persist into the next step.
+pub(super) struct MovingTarget {
+    collider: ColliderHandle,
+    bounds: Aabb,
+    end_body_pose: Pose,
+}
+
+fn swept_bounds(shape: &dyn Shape, start: Pose, end: Pose, local_com: Vector) -> Aabb {
+    if start.rotation == end.rotation {
+        return shape.compute_aabb(&start).merged(&shape.compute_aabb(&end));
+    }
+    // Include intermediate orientations and the arc of an offset child collider.
+    let sphere = shape.compute_local_bounding_sphere();
+    let radius = sphere.radius + (sphere.center - local_com).length();
+    Aabb::from_points([start * local_com, end * local_com]).loosened(radius)
+}
+
+pub(super) fn moving_targets(
+    islands: &IslandManager,
+    bodies: &RigidBodySet,
+    colliders: &ColliderSet,
+    pass: PseudoHitMode,
+    dt: Real,
+) -> Vec<MovingTarget> {
+    let mut result = Vec::new();
+    for handle in islands.active_bodies() {
+        let body = &bodies[handle];
+        if is_bullet(body) || body.is_fixed() {
+            continue;
+        }
+        let end = pass.end_pose(body, dt);
+        if end == body.pos.position {
+            continue;
+        }
+        for &handle in &body.colliders.0 {
+            let collider = &colliders[handle];
+            // A deformable surface uses the geometry synchronized from its particles.
+            // A separate rigid collider on the same proxy still follows the proxy's motion.
+            if !collider.is_enabled() || collider.is_deformable_collider() {
+                continue;
+            }
+            let Some(parent) = collider.parent.as_ref() else {
+                continue;
+            };
+            let local = parent.pos_wrt_parent;
+            result.push(MovingTarget {
+                collider: handle,
+                end_body_pose: end,
+                bounds: swept_bounds(
+                    collider.shape.as_ref(),
+                    body.pos.position * local,
+                    end * local,
+                    local.inverse_transform_point(body.mprops.local_mprops.local_com),
+                ),
+            });
+        }
+    }
+    result
 }
 
 /// Maximum number of fixed colliders stored in the flat list before falling back to the
@@ -310,7 +372,228 @@ pub(super) struct BodyContinuousResult {
     pub(super) handle: RigidBodyHandle,
     /// The earliest solid impact fraction in `[0, 1]`; `1.0` if the body sweeps freely.
     pub(super) fraction: Real,
+    /// Constrained endpoint when the impact was with a moving surface.
+    pub(super) moving_endpoint: Option<Pose>,
     pub(super) pseudo_hits: Vec<PseudoHit>,
+}
+
+/// A unit-duration motion matching the solved (or predicted) endpoints, rotating about the body COM.
+fn body_motion(start: Pose, end: Pose, com: Vector) -> NonlinearRigidMotion {
+    let positions = RigidBodyPosition {
+        position: start,
+        next_position: end,
+    };
+    let velocity = positions.interpolate_velocity(1.0, com);
+    NonlinearRigidMotion::new(positions.position, com, velocity.linvel, velocity.angvel)
+}
+
+// Bound the travel of any pair of material points over the full unit-duration CCD pass.
+fn relative_travel(
+    a: &NonlinearRigidMotion,
+    a_radius: Real,
+    b: &NonlinearRigidMotion,
+    b_radius: Real,
+) -> Real {
+    #[cfg(feature = "dim3")]
+    let rotation = a.angvel.length() * a_radius + b.angvel.length() * b_radius;
+    #[cfg(feature = "dim2")]
+    let rotation = a.angvel.abs() * a_radius + b.angvel.abs() * b_radius;
+    (a.linvel - b.linvel).length() + rotation
+}
+
+/// Traverse the mesh in its own frame. For a rotating hull Parry's general
+/// composite cast solves a nonlinear ball cast at every BVH node, even when
+/// the moving shape stays inside a clear doorway or cabin.
+#[cfg(feature = "dim3")]
+fn cast_rotating_mesh(
+    actor: &dyn Shape,
+    actor_motion: &NonlinearRigidMotion,
+    mesh: &parry::shape::TriMesh,
+    mesh_motion: &NonlinearRigidMotion,
+    limit: Real,
+    mut cast_triangle: impl FnMut(&parry::shape::Triangle) -> Option<ShapeCastHit>,
+) -> Option<ShapeCastHit> {
+    let relative_start = mesh_motion.start.inv_mul(&actor_motion.start);
+    let start_bounds = actor.compute_aabb(&relative_start);
+    let translation =
+        mesh_motion.start.rotation.inverse() * (actor_motion.linvel - mesh_motion.linvel) * limit;
+    let linear_bounds = Aabb::new(
+        start_bounds.mins + translation.min(Vector::ZERO),
+        start_bounds.maxs + translation.max(Vector::ZERO),
+    );
+    // Both rotations are about their body's COM, which may be outside the
+    // child collider. A point at radius r moves at most min(θ, 2) * r.
+    let sphere = actor.compute_local_bounding_sphere();
+    let actor_radius = sphere.radius + (sphere.center - actor_motion.local_center).length();
+    let com_offset = relative_start * actor_motion.local_center - mesh_motion.local_center;
+    let mesh_radius = com_offset.length() + translation.length() + actor_radius;
+    let bounds = linear_bounds.loosened(
+        (actor_motion.angvel.length() * limit).min(2.0) * actor_radius
+            + (mesh_motion.angvel.length() * limit).min(2.0) * mesh_radius,
+    );
+    let mut best = None;
+    let mut earliest = limit;
+    for triangle in mesh.bvh().leaves(|node| node.aabb().intersects(&bounds)) {
+        // Parry's directional rotational cast uses the whole time window to
+        // distinguish an approaching contact from separating initial overlap.
+        if let Some(hit) = cast_triangle(&mesh.triangle(triangle))
+            && hit.time_of_impact <= earliest
+        {
+            earliest = hit.time_of_impact;
+            best = Some(hit.swapped());
+        }
+    }
+    best
+}
+
+fn moving_pair_hit(
+    dispatcher: &dyn QueryDispatcher,
+    a: &Collider,
+    mut a_motion: NonlinearRigidMotion,
+    b: &Collider,
+    mut b_motion: NonlinearRigidMotion,
+    limit: Real,
+    pseudo: bool,
+) -> Option<ShapeCastHit> {
+    // Remove common translation before casting, even when either body also rotates.
+    a_motion.linvel -= b_motion.linvel;
+    b_motion.linvel = Vector::ZERO;
+    let hit = if a_motion.angvel == Default::default() && b_motion.angvel == Default::default() {
+        dispatcher.cast_shapes(
+            &a_motion.start.inv_mul(&b_motion.start),
+            a_motion.start.rotation.inverse() * -a_motion.linvel,
+            a.shape.as_ref(),
+            b.shape.as_ref(),
+            ShapeCastOptions {
+                max_time_of_impact: limit,
+                stop_at_penetration: pseudo,
+                ..Default::default()
+            },
+        )
+    } else {
+        let general = || {
+            dispatcher.cast_shapes_nonlinear(
+                &a_motion,
+                a.shape.as_ref(),
+                &b_motion,
+                b.shape.as_ref(),
+                0.0,
+                limit,
+                pseudo,
+            )
+        };
+        #[cfg(feature = "dim3")]
+        if let Some(mesh) = b.shape.as_trimesh() {
+            Ok(cast_rotating_mesh(
+                a.shape.as_ref(),
+                &a_motion,
+                mesh,
+                &b_motion,
+                limit,
+                |triangle| {
+                    dispatcher
+                        .cast_shapes_nonlinear(
+                            &b_motion,
+                            triangle,
+                            &a_motion,
+                            a.shape.as_ref(),
+                            0.0,
+                            limit,
+                            pseudo,
+                        )
+                        .ok()
+                        .flatten()
+                },
+            ))
+        } else {
+            general()
+        }
+        #[cfg(not(feature = "dim3"))]
+        general()
+    }
+    .ok()??;
+    if hit.time_of_impact == 0.0 && !pseudo {
+        // The previous step can finish just inside the contact slop. Clamp only
+        // continued inward motion, leaving resting, sliding and separating bodies free.
+        let point_step = |motion: &NonlinearRigidMotion, local: Vector| {
+            let offset = motion.start.rotation * (local - motion.local_center);
+            #[cfg(feature = "dim3")]
+            let tangent = motion.angvel.cross(offset);
+            #[cfg(feature = "dim2")]
+            let tangent = offset.perp() * motion.angvel;
+            motion.linvel + tangent
+        };
+        let relative = point_step(&a_motion, hit.witness1) - point_step(&b_motion, hit.witness2);
+        if relative.dot(a_motion.start.rotation * hit.normal1) <= 0.0 {
+            return None;
+        }
+    }
+    (hit.time_of_impact <= limit).then_some(hit)
+}
+
+/// A moving wall can push a body outside its original swept bounds. Sweep the
+/// remaining path against fixed geometry before accepting the corrected endpoint.
+#[allow(clippy::too_many_arguments)]
+fn clamp_against_fixed(
+    handle: RigidBodyHandle,
+    bodies: &RigidBodySet,
+    colliders: &ColliderSet,
+    start: Pose,
+    end: Pose,
+    bvh: &Bvh,
+    dispatcher: &dyn QueryDispatcher,
+    hooks: &dyn PhysicsHooks,
+) -> Pose {
+    let body = &bodies[handle];
+    let com = body.mprops.local_mprops.local_com;
+    let motion = body_motion(start, end, com);
+    let mut limit = 1.0;
+    for &ch1 in &body.colliders.0 {
+        let co1 = &colliders[ch1];
+        if !co1.is_enabled() || co1.is_sensor() || shape_never_ccd_swept(co1.shape.as_ref()) {
+            continue;
+        }
+        let Some(parent) = co1.parent.as_ref() else {
+            continue;
+        };
+        let local = parent.pos_wrt_parent;
+        let bounds = swept_bounds(
+            co1.shape.as_ref(),
+            start * local,
+            end * local,
+            local.inverse_transform_point(com),
+        );
+        for (ch2, co2) in intersect_swept_aabb(bvh, colliders, bounds) {
+            let bh2 = co2.parent.map(|p| p.handle);
+            if !is_fixed_target(bh2.and_then(|h| bodies.get(h)))
+                || co2.is_sensor()
+                || !co2.is_enabled()
+                || !co1.flags.collision_groups.test(co2.flags.collision_groups)
+                || !co1.flags.solver_groups.test(co2.flags.solver_groups)
+                || pair_filtered_out_by_hooks(
+                    hooks, bodies, colliders, co1, co2, ch1, ch2, handle, bh2,
+                )
+            {
+                continue;
+            }
+            if let Some(hit) = moving_pair_hit(
+                dispatcher,
+                co1,
+                motion.prepend(local),
+                co2,
+                NonlinearRigidMotion::constant_position(co2.pos.0),
+                limit,
+                false,
+            ) {
+                limit = hit.time_of_impact;
+            }
+        }
+    }
+    if limit < 1.0 {
+        motion.position_at_time(limit)
+    } else {
+        end
+    }
 }
 
 /// Casts the fast collider against one target and returns the accepted impact fraction.
@@ -533,6 +816,18 @@ pub(super) enum PseudoHitMode {
     Ignore,
 }
 
+impl PseudoHitMode {
+    pub(super) fn end_pose(self, body: &RigidBody, dt: Real) -> Pose {
+        if self == Self::Record
+            || body.body_type() == crate::dynamics::RigidBodyType::KinematicPositionBased
+        {
+            body.pos.next_position
+        } else {
+            body.predict_position_using_velocity_and_forces(dt)
+        }
+    }
+}
+
 /// Runs the continuous sweep of a single fast body from its current pose to `end_body_pose`:
 /// sweeps each of its colliders through `targets`, keeps the earliest solid impact fraction,
 /// and records sensor crossings in [`PseudoHitMode::Record`] mode. Shared by the continuous
@@ -543,17 +838,32 @@ pub(super) fn sweep_fast_body(
     handle: RigidBodyHandle,
     bodies: &RigidBodySet,
     colliders: &ColliderSet,
+    narrow_phase: &NarrowPhase,
     end_body_pose: Pose,
     targets: CcdTargets,
     dispatcher: &dyn QueryDispatcher,
     hooks: &dyn PhysicsHooks,
     dt: Real,
     linear_slop: Real,
+    prediction_distance: Real,
     pseudo_mode: PseudoHitMode,
 ) -> BodyContinuousResult {
     let rb1 = &bodies[handle];
     let mut fraction: Real = 1.0;
+    let mut moving_endpoint = None;
     let mut pseudo_hits = Vec::new();
+    let com = rb1.mprops.local_mprops.local_com;
+    let sweep_static = !is_bullet(rb1)
+        || rb1.ccd.is_moving_fast_with_next_position(
+            dt,
+            &rb1.ccd_vels,
+            &RigidBodyPosition {
+                position: rb1.pos.position,
+                next_position: end_body_pose,
+            },
+            com,
+            rb1.mprops.max_extent(),
+        );
 
     for ch1 in &rb1.colliders.0 {
         let co1 = &colliders[*ch1];
@@ -574,79 +884,166 @@ pub(super) fn sweep_fast_body(
             continue;
         };
 
-        // Swept box: union of the collider's AABBs at the start and end poses.
-        let start_aabb = co1.shape.compute_aabb(&start);
-        let end_aabb = co1.shape.compute_aabb(&end);
-        let swept_aabb = start_aabb.merged(&end_aabb);
+        let swept_aabb = swept_bounds(co1.shape.as_ref(), start, end, local_com);
 
-        let mut handle_candidate = |ch2: ColliderHandle, co2: &Collider| {
-            if ch2 == *ch1 {
-                return;
-            }
-            let bh2 = co2.parent.map(|p| p.handle);
-            if bh2 == Some(handle) {
-                return; // Skip same body.
-            }
-            let rb2 = bh2.and_then(|h| bodies.get(h));
-            if !tier_allows(rb1, rb2, co2) {
-                return;
-            }
-            if !co1.flags.collision_groups.test(co2.flags.collision_groups) {
-                return;
-            }
-
-            let is_pseudo = co1.is_sensor()
-                || co2.is_sensor()
-                || !co1.flags.solver_groups.test(co2.flags.solver_groups);
-            if is_pseudo && pseudo_mode == PseudoHitMode::Ignore {
-                return;
-            }
-            if pair_filtered_out_by_hooks(
-                hooks, bodies, colliders, co1, co2, *ch1, ch2, handle, bh2,
-            ) {
-                return;
-            }
-            if let Some(hit_fraction) = cast_collider_pair(
-                dispatcher,
-                &fast,
-                co2,
-                rb2,
-                fraction,
-                dt,
-                linear_slop,
-                is_pseudo,
-            ) {
-                if is_pseudo {
-                    pseudo_hits.push(PseudoHit {
-                        ch1: *ch1,
-                        ch2,
-                        fraction: hit_fraction,
-                    });
-                } else {
-                    fraction = hit_fraction;
+        let mut handle_candidate =
+            |ch2: ColliderHandle, co2: &Collider, moving_end: Option<Pose>| {
+                if ch2 == *ch1 {
+                    return;
                 }
-            }
-        };
+                let bh2 = co2.parent.map(|p| p.handle);
+                if bh2 == Some(handle) {
+                    return; // Skip same body.
+                }
+                let rb2 = bh2.and_then(|h| bodies.get(h));
+                if !tier_allows(rb1, rb2, co2) {
+                    return;
+                }
+                if is_bullet(rb1)
+                    && moving_end.is_none()
+                    && !co2.is_deformable_collider()
+                    && rb2.is_some_and(|b| {
+                        !b.is_fixed()
+                            && !b.is_sleeping()
+                            && pseudo_mode.end_pose(b, dt) != b.pos.position
+                    })
+                {
+                    return; // Moving targets are visited once via their swept bounds below.
+                }
+                if !co1.flags.collision_groups.test(co2.flags.collision_groups) {
+                    return;
+                }
+
+                let is_pseudo = co1.is_sensor()
+                    || co2.is_sensor()
+                    || !co1.flags.solver_groups.test(co2.flags.solver_groups);
+                if is_pseudo && pseudo_mode == PseudoHitMode::Ignore {
+                    return;
+                }
+                let moving = if let Some((body, end)) = rb2.zip(moving_end) {
+                    let motion1 = body_motion(rb1.pos.position, end_body_pose, com);
+                    let motion2 =
+                        body_motion(body.pos.position, end, body.mprops.local_mprops.local_com);
+                    // This solid pair already has solver contacts. Stay inside the distance
+                    // checked for new geometry and Rapier's thin-body CCD threshold.
+                    let covered_travel = prediction_distance
+                        .min(RigidBodyCcd::FAST_BODY_SAFETY_FACTOR * rb1.ccd.ccd_thickness);
+                    if !is_pseudo
+                        && relative_travel(
+                            &motion1,
+                            rb1.mprops.max_extent(),
+                            &motion2,
+                            body.mprops.max_extent(),
+                        ) < covered_travel
+                        && narrow_phase.contact_pair(*ch1, ch2).is_some_and(|pair| {
+                            pair.solver_manifolds().iter().any(|m| {
+                                m.data
+                                    .solver_flags
+                                    .contains(SolverFlags::COMPUTE_RIGID_IMPULSES)
+                                    && !m.data.solver_contacts.is_empty()
+                            })
+                        })
+                    {
+                        return;
+                    }
+                    let local2 = co2.parent.as_ref().unwrap().pos_wrt_parent;
+                    Some((
+                        motion1.prepend(parent1.pos_wrt_parent),
+                        motion2.prepend(local2),
+                        end * local2,
+                    ))
+                } else {
+                    None
+                };
+                if pair_filtered_out_by_hooks(
+                    hooks, bodies, colliders, co1, co2, *ch1, ch2, handle, bh2,
+                ) {
+                    return;
+                }
+
+                let hit = if let Some((motion1, motion2, end2)) = moving {
+                    moving_pair_hit(dispatcher, co1, motion1, co2, motion2, fraction, is_pseudo)
+                        .map(|hit| {
+                            // Keep the body's solved orientation and tangential motion. The
+                            // target can only push along the normal of its contact surface.
+                            let normal = end2.rotation * hit.normal2;
+                            let separation = (end2 * hit.witness2
+                                - end_body_pose * (parent1.pos_wrt_parent * hit.witness1))
+                                .dot(normal);
+                            let mut corrected = end_body_pose;
+                            corrected.translation += normal * separation.max(0.0);
+                            (hit.time_of_impact, Some(corrected))
+                        })
+                } else {
+                    cast_collider_pair(
+                        dispatcher,
+                        &fast,
+                        co2,
+                        rb2,
+                        fraction,
+                        dt,
+                        linear_slop,
+                        is_pseudo,
+                    )
+                    .map(|fraction| (fraction, None))
+                };
+                if let Some((hit_fraction, endpoint)) = hit {
+                    if is_pseudo {
+                        pseudo_hits.push(PseudoHit {
+                            ch1: *ch1,
+                            ch2,
+                            fraction: hit_fraction,
+                        });
+                    } else {
+                        fraction = hit_fraction;
+                        moving_endpoint = endpoint;
+                    }
+                }
+            };
 
         match targets {
             CcdTargets::Lists { fixed, soft } => {
                 for (ch2, aabb2) in fixed.iter().chain(soft.iter()) {
                     if aabb2.intersects(&swept_aabb) {
-                        handle_candidate(*ch2, &colliders[*ch2]);
+                        handle_candidate(*ch2, &colliders[*ch2], None);
                     }
                 }
             }
-            CcdTargets::FullBvh(bvh) => {
-                for (ch2, co2) in intersect_swept_aabb(bvh, colliders, swept_aabb) {
-                    handle_candidate(ch2, co2);
+            CcdTargets::FullBvh(bvh, moving) => {
+                if sweep_static {
+                    for (ch2, co2) in intersect_swept_aabb(bvh, colliders, swept_aabb) {
+                        handle_candidate(ch2, co2, None);
+                    }
+                }
+                if is_bullet(rb1) {
+                    for target in moving
+                        .iter()
+                        .filter(|target| target.bounds.intersects(&swept_aabb))
+                    {
+                        handle_candidate(
+                            target.collider,
+                            &colliders[target.collider],
+                            Some(target.end_body_pose),
+                        );
+                    }
                 }
             }
         }
     }
 
+    if let (Some(end), CcdTargets::FullBvh(bvh, _), PseudoHitMode::Record) =
+        (moving_endpoint, targets, pseudo_mode)
+    {
+        let impact =
+            Sweep::from_poses(&rb1.pos.position, &end_body_pose, com).transform_at(fraction);
+        moving_endpoint = Some(clamp_against_fixed(
+            handle, bodies, colliders, impact, end, bvh, dispatcher, hooks,
+        ));
+    }
     BodyContinuousResult {
         handle,
         fraction,
+        moving_endpoint,
         pseudo_hits,
     }
 }
@@ -720,3 +1117,7 @@ pub(super) fn map_bodies_parallel<T>(
 ) -> Vec<T> {
     handles.iter().map(|h| f(*h, hooks)).collect()
 }
+
+#[cfg(all(test, feature = "dim3"))]
+#[path = "rotating_mesh_tests.rs"]
+mod rotating_mesh_tests;

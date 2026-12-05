@@ -11,7 +11,7 @@ use parry::query::sweep_toi::Sweep;
 
 use super::sweeps::{
     BodyContinuousResult, CcdTargets, PseudoHitMode, collect_fixed_targets, collect_soft_targets,
-    is_bullet, map_bodies_parallel, sweep_fast_body,
+    is_bullet, map_bodies_parallel, moving_targets, sweep_fast_body,
 };
 
 /// Continuous Collision Detection solver preventing fast objects from tunneling:
@@ -60,6 +60,7 @@ impl CCDSolver {
         include_forces: bool,
     ) -> bool {
         let mut ccd_active = false;
+        let mut has_slow_bullet = false;
 
         for handle in islands.active_bodies() {
             let rb = bodies.index_mut_internal(handle);
@@ -92,11 +93,45 @@ impl CCDSolver {
                     )
                 };
                 rb.ccd.ccd_active = moving_fast;
-                ccd_active = ccd_active || moving_fast;
+                ccd_active |= moving_fast;
+                has_slow_bullet |= rb.ccd.ccd_enabled && !moving_fast;
             }
         }
 
+        if has_slow_bullet {
+            ccd_active |= Self::activate_slow_bullets(islands, bodies, dt, include_forces);
+        }
         ccd_active
+    }
+
+    /// A slow bullet can be crossed by a moving collider, even at rest. In a stationary
+    /// scene its velocity alone determines activation, just like the automatic tier.
+    pub(crate) fn activate_slow_bullets(
+        islands: &IslandManager,
+        bodies: &mut RigidBodySet,
+        dt: Real,
+        include_forces: bool,
+    ) -> bool {
+        let pass = if include_forces {
+            PseudoHitMode::Ignore
+        } else {
+            PseudoHitMode::Record
+        };
+        let moving_target = islands.active_bodies().any(|handle| {
+            let body = &bodies[handle];
+            !is_bullet(body)
+                && !body.colliders().is_empty()
+                && pass.end_pose(body, dt) != body.pos.position
+        });
+        if moving_target {
+            for handle in islands.active_bodies() {
+                let body = bodies.index_mut_internal(handle);
+                if is_bullet(body) && !body.is_soft_frame() {
+                    body.ccd.ccd_active = true;
+                }
+            }
+        }
+        moving_target
     }
 
     /// Find the first time a CCD-active body has a non-sensor collider hitting another
@@ -133,6 +168,11 @@ impl CCDSolver {
             .filter(|h| bodies[*h].ccd.ccd_active)
             .collect();
 
+        let moving = if fast_bodies.iter().any(|&h| is_bullet(&bodies[h])) {
+            moving_targets(islands, bodies, colliders, PseudoHitMode::Ignore, dt)
+        } else {
+            Vec::new()
+        };
         let fractions = map_bodies_parallel(&fast_bodies, hooks, |handle, hooks| {
             let rb1 = &bodies[handle];
             // `next_position` isn't solved yet: sweep to the forces/velocities integration.
@@ -143,12 +183,14 @@ impl CCDSolver {
                 handle,
                 bodies,
                 colliders,
+                narrow_phase,
                 predicted_body_pos,
-                CcdTargets::FullBvh(bvh),
+                CcdTargets::FullBvh(bvh, &moving),
                 dispatcher,
                 hooks,
                 dt,
                 linear_slop,
+                params.prediction_distance(),
                 PseudoHitMode::Ignore,
             )
             .fraction
@@ -193,7 +235,7 @@ impl CCDSolver {
 
         // Pass 1: fast non-bullet bodies vs fixed targets (all targets are stationary, so
         // the bodies are independent and can run in parallel).
-        {
+        if !non_bullets.is_empty() {
             let query_pipeline = broad_phase.as_query_pipeline(
                 narrow_phase.query_dispatcher(),
                 bodies,
@@ -219,19 +261,21 @@ impl CCDSolver {
             let soft = collect_soft_targets(soft_bodies, colliders, prediction);
             let targets = match &self.fixed_targets_cache.as_ref().unwrap().1 {
                 Some(fixed) => CcdTargets::Lists { fixed, soft: &soft },
-                None => CcdTargets::FullBvh(bvh),
+                None => CcdTargets::FullBvh(bvh, &[]),
             };
             let results = map_bodies_parallel(&non_bullets, hooks, |handle, hooks| {
                 sweep_fast_body(
                     handle,
                     bodies,
                     colliders,
+                    narrow_phase,
                     bodies[handle].pos.next_position,
                     targets,
                     dispatcher,
                     hooks,
                     dt,
                     linear_slop,
+                    params.prediction_distance(),
                     PseudoHitMode::Record,
                 )
             });
@@ -243,6 +287,7 @@ impl CCDSolver {
         // clamped) `next_position` from pass 1 (deferred bullet stage).
         if !bullets.is_empty() {
             let bullet_results = {
+                let moving = moving_targets(islands, bodies, colliders, PseudoHitMode::Record, dt);
                 let query_pipeline = broad_phase.as_query_pipeline(
                     narrow_phase.query_dispatcher(),
                     bodies,
@@ -255,12 +300,14 @@ impl CCDSolver {
                         handle,
                         bodies,
                         colliders,
+                        narrow_phase,
                         bodies[handle].pos.next_position,
-                        CcdTargets::FullBvh(bvh),
+                        CcdTargets::FullBvh(bvh, &moving),
                         dispatcher,
                         hooks,
                         dt,
                         linear_slop,
+                        params.prediction_distance(),
                         PseudoHitMode::Record,
                     )
                 })
@@ -343,7 +390,9 @@ impl CCDSolver {
                     &rb.pos.next_position,
                     rb.mprops.local_mprops.local_com,
                 );
-                rb.pos.next_position = sweep.transform_at(result.fraction);
+                rb.pos.next_position = result
+                    .moving_endpoint
+                    .unwrap_or_else(|| sweep.transform_at(result.fraction));
             }
         }
     }

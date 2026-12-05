@@ -220,6 +220,8 @@ struct SharedCtx<'a> {
     /// post-solve motion qualifies it for CCD; replaces the pipeline's serial
     /// post-solve `update_ccd_active_flags` walk over the active bodies.
     any_ccd_active: *const AtomicBool,
+    /// A slow bullet needs a sweep only if another collider moved during the solve.
+    any_slow_bullet: *const AtomicBool,
     /// Set by the constraint-generation stage when any contact constraint captured a
     /// restitution seed (approaching bouncy contact); gates the end-of-step restitution
     /// pass. Published before the first substep barrier, read after it.
@@ -299,6 +301,7 @@ pub(crate) struct StagedIslandSolver {
     any_gyroscopic: AtomicBool,
     /// Set by the body-writeback stage (see `SharedCtx::any_ccd_active`).
     any_ccd_active: AtomicBool,
+    any_slow_bullet: AtomicBool,
     /// Set by the constraint-generation stage (see `SharedCtx::any_bouncy`).
     any_bouncy: AtomicBool,
     /// `Some(any_active)` when the last solve computed post-solve CCD activation flags for
@@ -340,6 +343,7 @@ impl StagedIslandSolver {
             #[cfg(feature = "dim3")]
             any_gyroscopic: AtomicBool::new(false),
             any_ccd_active: AtomicBool::new(false),
+            any_slow_bullet: AtomicBool::new(false),
             any_bouncy: AtomicBool::new(false),
             post_solve_ccd_active: None,
             sync: StageSync::new(1),
