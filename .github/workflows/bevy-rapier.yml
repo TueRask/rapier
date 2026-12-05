@@ -92,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dim: [2, 3]
+        package: [bevy_rapier2d, bevy_rapier3d, bevy_rapier2d_f64, bevy_rapier3d_f64]
     env:
       RUSTFLAGS: -D warnings
     steps:
@@ -101,11 +101,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/bevy_rapier
-          key: test-${{ matrix.dim }}d
+          key: test-${{ matrix.package }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt update && sudo apt-get install pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
       - name: Test
-        run: cargo test --verbose -p bevy_rapier${{ matrix.dim }}d
+        run: cargo test --verbose -p ${{ matrix.package }}
+      - name: Test deterministic double precision
+        if: matrix.package == 'bevy_rapier3d_f64'
+        run: cargo test -p bevy_rapier3d_f64 --lib --tests --features enhanced-determinism,parallel,serde-serialize,profiler
   # Builds Bevy with its default features, so it gets a job of its own.
   ambiguity-detection:
     runs-on: ubuntu-latest

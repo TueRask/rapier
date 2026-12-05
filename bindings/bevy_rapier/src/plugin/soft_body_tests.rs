@@ -4,7 +4,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
-use crate::math::Real;
+use crate::math::{AsPrecise, AsSingle, Real};
 use crate::plugin::context::DefaultRapierContext;
 use crate::prelude::*;
 
@@ -168,10 +168,12 @@ fn soft_body_falls_and_rests_on_ground() {
     let proxy = set.soft_body_whole_proxy(body).unwrap();
     let expected = crate::utils::iso_to_transform(set.bodies[proxy].position());
     let transform = *app.world().get::<Transform>(body).unwrap();
-    assert!((transform.translation.x - state.center_of_mass.x).abs() < 1.0e-5);
-    assert!((transform.translation.y - state.center_of_mass.y).abs() < 1.0e-5);
+    assert!((transform.translation.x.as_precise() - state.center_of_mass.x).abs() < 1.0e-5);
+    assert!((transform.translation.y.as_precise() - state.center_of_mass.y).abs() < 1.0e-5);
     assert!((transform.translation - expected.translation).length() < 1.0e-5);
-    assert!(transform.rotation.angle_between(expected.rotation) < 1.0e-5);
+    // Writeback copies the proxy quaternion. Even identical f32 quaternions can
+    // have a dot product just below 1 after narrowing and a nonzero angle_between.
+    assert_eq!(transform.rotation, expected.rotation);
 }
 
 #[test]
@@ -409,12 +411,13 @@ fn soft_body_components_are_applied_and_reset() {
 #[test]
 fn soft_body_collider_components_are_applied_and_reset() {
     let mut app = test_app();
+    let initial_friction = Friction::coefficient(0.3);
     let body = app
         .world_mut()
         .spawn((
             Transform::from_xyz(0.0, 3.0, 0.0),
             soft_box(),
-            Friction::coefficient(0.3),
+            initial_friction,
         ))
         .id();
     app.update();
@@ -446,21 +449,25 @@ fn soft_body_collider_components_are_applied_and_reset() {
         (states, radius)
     };
     let (states, _) = surface(&mut app);
-    assert!(states.iter().all(|s| s.0 == 0.3), "{states:?}");
+    assert!(
+        states
+            .iter()
+            .all(|s| s.0 == Real::from(initial_friction.coefficient)),
+        "{states:?}"
+    );
 
     let groups = CollisionGroups::new(Group::GROUP_2, Group::GROUP_3);
-    app.world_mut().entity_mut(body).insert((
-        Friction::coefficient(0.9),
-        Sensor,
-        ContactSkin(0.05),
-        groups,
-    ));
+    let friction = Friction::coefficient(0.9);
+    let skin = ContactSkin(0.05);
+    app.world_mut()
+        .entity_mut(body)
+        .insert((friction, Sensor, skin, groups));
     app.update();
     let (states, _) = surface(&mut app);
     for state in &states {
-        assert_eq!(state.0, 0.9);
+        assert_eq!(state.0, Real::from(friction.coefficient));
         assert!(state.1);
-        assert_eq!(state.2, 0.05);
+        assert_eq!(state.2, Real::from(skin.0));
         assert_eq!(state.3, groups.into());
     }
 
@@ -852,7 +859,7 @@ fn mesh_sync_updates_vertex_positions() {
             #[cfg(feature = "dim2")]
             let world = world.truncate();
             assert!(
-                (world - *particle).length() < 1.0e-4,
+                (world.as_precise() - *particle).length() < 1.0e-4,
                 "{world} != {particle}"
             );
         }
@@ -1273,7 +1280,7 @@ fn zero_dt_frame_does_not_disturb_a_welded_cluster() {
     let plate = app
         .world_mut()
         .spawn((
-            Transform::from_xyz(0.0, 1.0 + top_y + 0.2, 0.0),
+            Transform::from_xyz(0.0, (1.0 + top_y + 0.2).as_single(), 0.0),
             RigidBody::Dynamic,
             plate_shape,
         ))

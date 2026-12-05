@@ -6,6 +6,10 @@
 //! To make rapier picking entirely opt-in, set [`RapierPickingSettings::require_markers`]
 //! to `true` and add a [`RapierPickable`] component to the desired camera and target entities.
 
+use crate::math::{AsPrecise, Vect};
+#[cfg(feature = "dim3")]
+use crate::math::{AsSingle, Real};
+use crate::plugin::render_bridge::RenderOrigin;
 use bevy::app::prelude::*;
 use bevy::camera::visibility::{InheritedVisibility, RenderLayers};
 use bevy::ecs::prelude::*;
@@ -72,11 +76,25 @@ impl Plugin for RapierPickingPlugin {
     }
 }
 
+fn physics_ray_origin(point: Vec3, origin: RenderOrigin) -> Vect {
+    #[cfg(feature = "dim2")]
+    let offset = point.truncate().as_dvec2();
+    #[cfg(feature = "dim3")]
+    let offset = point.as_dvec3();
+    (origin.position + offset).as_precise()
+}
+
+#[cfg(feature = "dim3")]
+fn render_hit_point(point: Vect, origin: RenderOrigin) -> Vec3 {
+    (bevy::math::DVec3::from(point) - origin.position).as_vec3()
+}
+
 /// System which casts rays into the scene using [`RapierPickingSettings`] and sends [`PointerHits`] events.
 #[allow(clippy::too_many_arguments)]
 pub fn update_hits(
     backend_settings: Res<RapierPickingSettings>,
     ray_map: Res<RayMap>,
+    render_origin: Option<Res<RenderOrigin>>,
     picking_cameras: Query<(&Camera, Option<&RapierPickable>, Option<&RenderLayers>)>,
     marked_targets: Query<&RapierPickable>,
     culling_query: Query<(Option<&InheritedVisibility>, Option<&ViewVisibility>)>,
@@ -88,6 +106,7 @@ pub fn update_hits(
     )>,
     mut output: MessageWriter<PointerHits>,
 ) {
+    let origin = render_origin.as_deref().copied().unwrap_or_default();
     for (&ray_id, &ray) in ray_map.map.iter() {
         let Ok((camera, cam_pickable, cam_layers)) = picking_cameras.get(ray_id.camera) else {
             continue;
@@ -96,6 +115,7 @@ pub fn update_hits(
             continue;
         }
         let order = camera.order as f32;
+        let ray_origin = physics_ray_origin(ray.origin, origin);
         for (colliders, bodies, simulation) in rapier_context.iter() {
             let predicate = |entity, _: &rapier::geometry::Collider| {
                 let marker_requirement =
@@ -139,9 +159,7 @@ pub fn update_hits(
                 simulation.query_dispatcher(),
                 |query_pipeline| {
                     #[cfg(feature = "dim2")]
-                    for (entity, _) in query_pipeline
-                        .intersect_point(bevy::math::Vec2::new(ray.origin.x, ray.origin.y))
-                    {
+                    for (entity, _) in query_pipeline.intersect_point(ray_origin) {
                         let hit_data = HitData {
                             camera: ray_id.camera,
                             position: Some(bevy::math::Vec3::new(ray.origin.x, ray.origin.y, 0.0)),
@@ -153,16 +171,16 @@ pub fn update_hits(
                     }
                     #[cfg(feature = "dim3")]
                     for (entity, _, intersection) in query_pipeline.intersect_ray(
-                        ray.origin,
-                        ray.direction.into(),
-                        f32::MAX,
+                        ray_origin,
+                        AsPrecise::as_precise(Into::<Vec3>::into(ray.direction)),
+                        Real::MAX,
                         true,
                     ) {
                         let hit_data = HitData {
                             camera: ray_id.camera,
-                            position: Some(intersection.point),
-                            normal: Some(intersection.normal),
-                            depth: intersection.time_of_impact,
+                            position: Some(render_hit_point(intersection.point, origin)),
+                            normal: Some(intersection.normal.as_single()),
+                            depth: intersection.time_of_impact.as_single(),
                             extra: None,
                         };
                         picks.push((entity, hit_data));
@@ -173,6 +191,27 @@ pub fn update_hits(
             if !picks.is_empty() {
                 output.write(PointerHits::new(ray_id.pointer, picks, order));
             }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "f64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picking_uses_the_render_origin_before_narrowing_coordinates() {
+        let origin = RenderOrigin {
+            position: Vect::splat(1.0e12),
+        };
+        let point = Vec3::new(0.25, -0.5, 0.75);
+        let world = physics_ray_origin(point, origin);
+        #[cfg(feature = "dim2")]
+        assert_eq!(world - origin.position, point.truncate().as_dvec2());
+        #[cfg(feature = "dim3")]
+        {
+            assert_eq!(world - origin.position, point.as_dvec3());
+            assert_eq!(render_hit_point(world, origin), point);
         }
     }
 }

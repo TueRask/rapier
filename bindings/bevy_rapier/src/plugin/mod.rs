@@ -1,8 +1,8 @@
 #[cfg(feature = "dim3")]
 pub use self::configuration::FrictionModel;
 pub use self::configuration::{
-    BroadPhaseOptimizationStrategy, IntegrationParameters, RapierConfiguration, SimulationMode,
-    TimestepMode,
+    BroadPhaseOptimizationStrategy, IntegrationParameters, PhysicsTransformRouting,
+    RapierConfiguration, SimulationMode, TimestepMode,
 };
 pub use self::context::{
     systemparams::{RapierContext, RapierContextMut, ReadRapierContext, WriteRapierContext},
@@ -13,6 +13,7 @@ pub use self::plugin::{
     NoUserData, PhysicsSet, RapierBevyComponentApply, RapierContextInitialization,
     RapierPhysicsPlugin, RapierTransformPropagateSet,
 };
+pub use self::render_bridge::{PhysicsTransformRenderBridgePlugin, RenderOrigin};
 pub use narrow_phase::{ContactManifoldView, ContactPairView, ContactView, SolverContactView};
 
 #[allow(clippy::type_complexity)]
@@ -25,6 +26,7 @@ mod diagnostics;
 mod narrow_phase;
 #[allow(clippy::module_inception)]
 mod plugin;
+pub mod render_bridge;
 #[cfg(test)]
 mod soft_body_tests;
 #[cfg(test)]

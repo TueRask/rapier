@@ -168,24 +168,25 @@ pub fn update_vehicle_controllers(
 mod tests {
     use super::*;
     use crate::geometry::Collider;
+    use crate::math::{Real, Vect};
     use crate::plugin::{NoUserData, RapierPhysicsPlugin};
     use crate::prelude::{RigidBody, Velocity};
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
-    fn vehicle_wheels(hw: f32, hh: f32) -> Vec<VehicleWheel> {
+    fn vehicle_wheels(hw: Real, hh: Real) -> Vec<VehicleWheel> {
         let tuning = WheelTuning {
             suspension_stiffness: 100.0,
             suspension_damping: 10.0,
             ..WheelTuning::default()
         };
         [
-            Vec3::new(hw * 1.5, -hh, hw),
-            Vec3::new(hw * 1.5, -hh, -hw),
-            Vec3::new(-hw * 1.5, -hh, hw),
-            Vec3::new(-hw * 1.5, -hh, -hw),
+            Vect::new(hw * 1.5, -hh, hw),
+            Vect::new(hw * 1.5, -hh, -hw),
+            Vect::new(-hw * 1.5, -hh, hw),
+            Vect::new(-hw * 1.5, -hh, -hw),
         ]
         .into_iter()
-        .map(|pos| VehicleWheel::new(pos, -Vec3::Y, Vec3::Z, hh, hh / 4.0, tuning))
+        .map(|pos| VehicleWheel::new(pos, -Vect::Y, Vect::Z, hh, hh / 4.0, tuning))
         .collect()
     }
 
@@ -238,12 +239,17 @@ mod tests {
             .wheels
             .iter()
             .all(|w| w.state.ground_entity.is_some()));
-        let rest_height = app.world().get::<Transform>(chassis).unwrap().translation.y;
+        let chassis_position = |world: &World| {
+            let context = world.get::<RapierContextEntityLink>(chassis).unwrap().0;
+            let bodies = world.get::<RapierRigidBodySet>(context).unwrap();
+            bodies.bodies[bodies.entity2body()[&chassis]].translation()
+        };
+        let rest_height = chassis_position(app.world()).y;
         assert!(
             rest_height > hh + 0.05,
             "The chassis should be held above the ground by the suspension"
         );
-        let start_x = app.world().get::<Transform>(chassis).unwrap().translation.x;
+        let start_x = chassis_position(app.world()).x;
 
         // Accelerate with the front wheels.
         {
@@ -258,7 +264,7 @@ mod tests {
             app.update();
         }
 
-        let end_x = app.world().get::<Transform>(chassis).unwrap().translation.x;
+        let end_x = chassis_position(app.world()).x;
         let vehicle = app
             .world()
             .get::<RayCastVehicleController>(chassis)

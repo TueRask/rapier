@@ -1,6 +1,7 @@
 pub use self::generic_joint::*;
 pub use self::joint::*;
 pub use self::multibody::*;
+pub use self::physics_transform::*;
 pub use self::rigid_body::*;
 pub use self::soft_body::*;
 
@@ -21,6 +22,7 @@ pub use self::spherical_joint::*;
 mod generic_joint;
 mod joint;
 mod multibody;
+mod physics_transform;
 mod rigid_body;
 pub mod soft_body;
 
@@ -74,7 +76,12 @@ impl CoefficientCombineRule {
     ///
     /// If the two rules differ, the one with the highest priority is used
     /// (`GeometricMean > ClampedSum > Max > Multiply > Min > Average`).
-    pub fn combine(coeff1: f32, coeff2: f32, rule1: Self, rule2: Self) -> f32 {
+    pub fn combine(
+        coeff1: crate::math::Real,
+        coeff2: crate::math::Real,
+        rule1: Self,
+        rule2: Self,
+    ) -> crate::math::Real {
         RapierCoefficientCombineRule::combine(coeff1, coeff2, rule1.into(), rule2.into())
     }
 }

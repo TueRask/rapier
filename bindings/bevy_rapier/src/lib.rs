@@ -1,11 +1,9 @@
 //!
-//! # Official integration of Rapier to the Bevy game engine
+//! # Rapier physics plugins for Bevy
 //!
-//! Rapier is a set of two Rust crates `rapier2d` and `rapier3d` for efficient cross-platform
-//! physics simulation. Its target application include video games, animation, robotics, etc.
-//!
-//! The `bevy_rapier` project implements two crates `bevy_rapier2d` and `bevy_rapier3d` which
-//! define physics plugins for the Bevy game engine.
+//! The `bevy_rapier2d` and `bevy_rapier3d` crates use single-precision physics.
+//! Their `bevy_rapier2d_f64` and `bevy_rapier3d_f64` counterparts use double-precision
+//! Rapier and default to [`PhysicsTransform`](crate::dynamics::PhysicsTransform) for body poses.
 //!
 //! User documentation for `bevy_rapier` is on [the official Rapier site](https://rapier.rs/docs/).
 //!
@@ -16,43 +14,65 @@
 extern crate serde;
 
 pub extern crate nalgebra as na;
-#[cfg(feature = "dim2")]
+#[cfg(all(feature = "dim2", feature = "f32"))]
 pub extern crate rapier2d as rapier;
-#[cfg(feature = "dim3")]
+#[cfg(all(feature = "dim2", feature = "f64"))]
+pub extern crate rapier2d_f64 as rapier;
+
+#[cfg(all(feature = "dim3", feature = "f32"))]
 pub extern crate rapier3d as rapier;
+#[cfg(all(feature = "dim3", feature = "f64"))]
+pub extern crate rapier3d_f64 as rapier;
+
 pub use rapier::parry;
-/// Type aliases to select the right vector/rotation types based
-/// on the dimension used by the engine.
+
+/// Type aliases to select the right vector / rotation types based
+/// on the dimension and scalar precision selected by Cargo features for this crate build.
 #[cfg(feature = "dim2")]
 pub mod math {
-    use bevy::math::Vec2;
-    /// The real type (f32 or f64).
+    pub use crate::utils::as_precise::*;
+
+    /// Scalar type backing Rapier simulation values (`f32` or `f64`).
     pub type Real = rapier::math::Real;
-    /// The vector type.
-    pub type Vect = Vec2;
-    /// The integer vector type.
-    pub type IVect = bevy::math::IVec2;
-    /// The rotation type (in 2D this is an angle in radians).
+    /// The vector type matching [`Real`].
+    #[cfg(feature = "f32")]
+    pub type Vect = bevy::math::Vec2;
+    /// The vector type matching [`Real`].
+    #[cfg(feature = "f64")]
+    pub type Vect = bevy::math::DVec2;
+
+    /// Integer grid offsets in the physics plane, matching Rapier's [`IVector`](rapier::math::IVector).
+    pub type IVect = rapier::math::IVector;
+    /// 2D rotation as a scalar angle (radians), matching Rapier representation.
     pub type Rot = Real;
     /// The angular vector type (in 2D this is a scalar).
     pub type AngVector = Real;
 }
 
-/// Type aliases to select the right vector/rotation types based
-/// on the dimension used by the engine.
+/// Type aliases as in [`crate::math`], but for 3D.
 #[cfg(feature = "dim3")]
 pub mod math {
-    use bevy::math::{Quat, Vec3};
-    /// The real type (f32 or f64).
+    pub use crate::utils::as_precise::*;
+
+    /// Scalar type backing Rapier simulation values (`f32` or `f64`).
     pub type Real = rapier::math::Real;
-    /// The vector type.
-    pub type Vect = Vec3;
-    /// The integer vector type.
-    pub type IVect = bevy::math::IVec3;
-    /// The rotation type.
-    pub type Rot = Quat;
-    /// The angular vector type.
-    pub type AngVector = Vec3;
+    /// The vector type matching [`Real`].
+    #[cfg(feature = "f32")]
+    pub type Vect = bevy::math::Vec3;
+    /// The vector type matching [`Real`].
+    #[cfg(feature = "f64")]
+    pub type Vect = bevy::math::DVec3;
+
+    /// Integer grid offsets in the physics volume, matching Rapier's [`IVector`](rapier::math::IVector).
+    pub type IVect = rapier::math::IVector;
+    /// Unit quaternion rotation matching Rapier representation.
+    #[cfg(feature = "f32")]
+    pub type Rot = bevy::math::Quat;
+    /// Double-precision unit quaternion matching Rapier representation.
+    #[cfg(feature = "f64")]
+    pub type Rot = bevy::math::DQuat;
+    /// The angular velocity vector.
+    pub type AngVector = Vect;
 }
 
 /// Components related to physics dynamics (rigid-bodies, velocities, etc.)

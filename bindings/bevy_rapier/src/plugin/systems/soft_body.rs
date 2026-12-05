@@ -14,6 +14,7 @@ use crate::geometry::{
     ActiveCollisionTypes, ActiveEvents, ActiveHooks, CollisionGroups, ContactForceEventThreshold,
     ContactSkin, Friction, RapierColliderHandle, Restitution, Sensor, SolverGroups,
 };
+use crate::math::{AsSingle, Real};
 use crate::pipeline::{
     SoftBodyClusterSplit, SoftBodyJointMove, SoftBodyTearEvent, SoftBodyTearPiece,
 };
@@ -101,11 +102,11 @@ fn apply_collider_components(
     ): QueryItem<SoftBodyColliderComponents>,
 ) {
     if let Some(friction) = friction {
-        co.set_friction(friction.coefficient);
+        co.set_friction(Real::from(friction.coefficient));
         co.set_friction_combine_rule(friction.combine_rule.into());
     }
     if let Some(restitution) = restitution {
-        co.set_restitution(restitution.coefficient);
+        co.set_restitution(Real::from(restitution.coefficient));
         co.set_restitution_combine_rule(restitution.combine_rule.into());
     }
     if let Some(groups) = collision_groups {
@@ -124,10 +125,10 @@ fn apply_collider_components(
         co.set_active_collision_types((*types).into());
     }
     if let Some(threshold) = force_threshold {
-        co.set_contact_force_event_threshold(threshold.0);
+        co.set_contact_force_event_threshold(Real::from(threshold.0));
     }
     if let Some(skin) = contact_skin {
-        co.set_contact_skin(skin.0);
+        co.set_contact_skin(Real::from(skin.0));
     }
     if sensor {
         co.set_sensor(true);
@@ -137,6 +138,8 @@ fn apply_collider_components(
 /// Transforms the world-space data of a soft-body builder by `transform`.
 fn transform_builder(builder: &mut SoftBodyBuilder, transform: &GlobalTransform) {
     let affine = transform.affine();
+    #[cfg(feature = "f64")]
+    let affine = affine.as_daffine3();
     let apply = |p: &mut crate::math::Vect| {
         #[cfg(feature = "dim2")]
         {
@@ -966,7 +969,7 @@ pub fn writeback_soft_bodies(
                     let translation = new_state.center_of_mass.extend(0.0);
                     #[cfg(feature = "dim3")]
                     let translation = new_state.center_of_mass;
-                    Transform::from_translation(translation)
+                    Transform::from_translation(translation.as_single())
                 });
             let parent = child_of.and_then(|c| global_transforms.get(c.parent()).ok());
             set_world_transform(&mut transform, pose, parent);
@@ -1205,7 +1208,7 @@ fn inherited_kinematic_target(
     #[cfg(feature = "dim2")]
     let delta = delta.extend(0.0);
     let mut target = *source_target;
-    target.0.translation += target.0.rotation * delta;
+    target.0.translation += target.0.rotation * delta.as_single();
     target
 }
 

@@ -33,6 +33,7 @@ use crate::dynamics::{
     ImpulseJointImpulses, InverseKinematicsOption, MultibodyJointState, RapierSoftBody,
     RapierSoftBodyTearEvent, TransformInterpolation,
 };
+use crate::math::AsSingle;
 use crate::parry::query::details::ShapeCastOptions;
 use crate::pipeline::{PhysicsQuarantineEvent, SoftBodyTearResult};
 use crate::plugin::configuration::{BroadPhaseOptimizationStrategy, SimulationMode, TimestepMode};
@@ -50,11 +51,23 @@ use crate::prelude::{
     ImpulseJoint, KinematicMultibodyJoint, MultibodyJoint, RevoluteJoint, TypedJoint,
 };
 
+#[inline]
+fn frame_delta_secs_as_real(time: &Time) -> crate::math::Real {
+    #[cfg(feature = "f64")]
+    {
+        time.delta_secs_f64()
+    }
+    #[cfg(feature = "f32")]
+    {
+        time.delta_secs()
+    }
+}
+
 /// Difference between simulation and rendering time
 #[derive(Component, Default, Reflect, Clone)]
 pub struct SimulationToRenderTime {
     /// Difference between simulation and rendering time
-    pub diff: f32,
+    pub diff: crate::math::Real,
 }
 
 /// Marker component for to access the default [`ReadRapierContext`].
@@ -246,8 +259,8 @@ impl RapierContextColliders {
 #[cfg(feature = "dim2")]
 fn aabb_to_bevy(aabb: Aabb) -> bevy::shape::Aabb2d {
     bevy::shape::Aabb2d {
-        min: aabb.mins,
-        max: aabb.maxs,
+        min: aabb.mins.as_single(),
+        max: aabb.maxs.as_single(),
     }
 }
 
@@ -255,8 +268,8 @@ fn aabb_to_bevy(aabb: Aabb) -> bevy::shape::Aabb2d {
 #[cfg(feature = "dim3")]
 fn aabb_to_bevy(aabb: Aabb) -> bevy::shape::Aabb3d {
     bevy::shape::Aabb3d {
-        min: aabb.mins.into(),
-        max: aabb.maxs.into(),
+        min: aabb.mins.as_single().into(),
+        max: aabb.maxs.as_single().into(),
     }
 }
 
@@ -1002,13 +1015,13 @@ impl<'a> RapierQueryPipeline<'a> {
     ) -> impl Iterator<Item = (Entity, &'a RapierCollider)> + 'a {
         #[cfg(feature = "dim2")]
         let scaled_aabb = Aabb {
-            mins: aabb.min,
-            maxs: aabb.max,
+            mins: crate::math::AsPrecise::as_precise(aabb.min),
+            maxs: crate::math::AsPrecise::as_precise(aabb.max),
         };
         #[cfg(feature = "dim3")]
         let scaled_aabb = Aabb {
-            mins: aabb.min.into(),
-            maxs: aabb.max.into(),
+            mins: crate::math::AsPrecise::as_precise(aabb.min).into(),
+            maxs: crate::math::AsPrecise::as_precise(aabb.max).into(),
         };
         self.query_pipeline
             .intersect_aabb_conservative(scaled_aabb)
@@ -1264,6 +1277,9 @@ pub struct RapierRigidBodySet {
     /// For transform change detection.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     pub(crate) last_body_transform_set: HashMap<RigidBodyHandle, GlobalTransform>,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) last_body_physics_transform_set:
+        HashMap<RigidBodyHandle, crate::dynamics::PhysicsTransform>,
 }
 
 impl RapierRigidBodySet {
@@ -1306,6 +1322,7 @@ impl RapierRigidBodySet {
             self.map_soft_body_whole_proxy(entity, handle);
         }
         self.last_body_transform_set.clear();
+        self.last_body_physics_transform_set.clear();
     }
 
     /// Maps `entity` to the whole-body proxy of its soft body `handle` (or unmaps it if the soft
@@ -1589,7 +1606,7 @@ impl RapierRigidBodySet {
         &self,
         joints: &RapierContextJoints,
         entity: Entity,
-    ) -> Option<f32> {
+    ) -> Option<crate::math::Real> {
         let joint_handle = joints.entity2impulse_joint().get(&entity)?;
         let impulse_joint = joints.impulse_joints.get(*joint_handle)?;
         let revolute_joint = impulse_joint.data.as_revolute()?;
@@ -2047,6 +2064,7 @@ impl RapierContextSimulation {
                 if rigidbody_set.entity2body.get(&entity) == Some(&proxy) {
                     rigidbody_set.entity2body.remove(&entity);
                     rigidbody_set.last_body_transform_set.remove(&proxy);
+                    rigidbody_set.last_body_physics_transform_set.remove(&proxy);
                 }
             }
             for co_handle in rb.colliders() {
@@ -2238,7 +2256,7 @@ impl RapierContextSimulation {
             } => {
                 self.integration_parameters.dt = dt;
 
-                sim_to_render_time.diff += time.delta_secs();
+                sim_to_render_time.diff += frame_delta_secs_as_real(time);
 
                 while sim_to_render_time.diff > 0.0 {
                     // NOTE: in this comparison we do the same computations we
@@ -2289,7 +2307,8 @@ impl RapierContextSimulation {
                 time_scale,
                 substeps,
             } => {
-                self.integration_parameters.dt = (time.delta_secs() * time_scale).min(max_dt);
+                self.integration_parameters.dt =
+                    (frame_delta_secs_as_real(time) * time_scale).min(max_dt);
 
                 let mut substep_integration_parameters = self.integration_parameters;
                 substep_integration_parameters.dt /= substeps as Real;
@@ -2669,6 +2688,7 @@ mod serde_shadows {
                 entity2body: HashMap::default(),
                 entity2soft_body: HashMap::default(),
                 last_body_transform_set: HashMap::default(),
+                last_body_physics_transform_set: HashMap::default(),
             };
             result.rebuild_entity_maps();
             result

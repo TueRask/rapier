@@ -422,7 +422,7 @@ impl SolverContactView<'_> {
     /// generated from.
     ///
     /// This index is only valid for the timestep that produced this solver contact.
-    pub fn contact_id(&self) -> u32 {
+    pub fn contact_id(&self) -> rapier::geometry::ContactId {
         self.raw.contact_indices()[0]
     }
     /// The raw contact point on the first body's surface, as stored for the solver.

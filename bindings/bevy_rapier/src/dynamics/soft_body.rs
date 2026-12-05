@@ -706,6 +706,9 @@ impl SoftBodyRenderGeometry {
 
     /// The vertex positions transformed by `transform`, as a Bevy mesh attribute.
     pub fn positions(&self, transform: &bevy::math::Affine3A) -> Vec<[f32; 3]> {
+        use crate::math::AsSingle;
+        #[cfg(feature = "f64")]
+        let transform = transform.as_daffine3();
         self.vertices
             .iter()
             .map(|v| {
@@ -713,7 +716,7 @@ impl SoftBodyRenderGeometry {
                 let v = v.extend(0.0);
                 #[cfg(feature = "dim3")]
                 let v = *v;
-                transform.transform_point3(v).to_array()
+                transform.transform_point3(v).as_single().to_array()
             })
             .collect()
     }

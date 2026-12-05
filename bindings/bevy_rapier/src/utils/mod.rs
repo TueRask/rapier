@@ -1,5 +1,12 @@
-use crate::math::{Rot, Vect};
+/// Widening and narrowing helpers between Bevy single precision and Rapier’s active [`crate::math::Real`].
+pub mod as_precise;
+
+use crate::math::{AsPrecise, Rot, Vect};
+use crate::utils::as_precise::AsSingle;
+#[cfg(feature = "dim3")]
 use bevy::prelude::Transform;
+#[cfg(feature = "dim2")]
+use bevy::prelude::{Quat, Transform, Vec3};
 use rapier::math::Pose;
 
 /// Builds a Rapier [`Pose`] from a translation/rotation pair using bevy_rapier's [`Vect`] / [`Rot`] aliases.
@@ -18,8 +25,12 @@ pub(crate) fn pose_from(translation: Vect, rotation: Rot) -> Pose {
 #[cfg(feature = "dim2")]
 pub fn iso_to_transform(iso: &Pose) -> Transform {
     Transform {
-        translation: iso.translation.extend(0.0),
-        rotation: bevy::prelude::Quat::from_rotation_z(iso.rotation.angle()),
+        translation: Vec3::new(
+            iso.translation.x.as_single(),
+            iso.translation.y.as_single(),
+            0.0,
+        ),
+        rotation: Quat::from_rotation_z(iso.rotation.angle().as_single()),
         ..Default::default()
     }
 }
@@ -28,8 +39,8 @@ pub fn iso_to_transform(iso: &Pose) -> Transform {
 #[cfg(feature = "dim3")]
 pub fn iso_to_transform(iso: &Pose) -> Transform {
     Transform {
-        translation: iso.translation,
-        rotation: iso.rotation,
+        translation: iso.translation.as_single(),
+        rotation: iso.rotation.as_single(),
         ..Default::default()
     }
 }
@@ -39,15 +50,18 @@ pub fn iso_to_transform(iso: &Pose) -> Transform {
 pub(crate) fn transform_to_iso(transform: &Transform) -> Pose {
     use bevy::math::Vec3Swizzles;
     Pose::new(
-        transform.translation.xy(),
-        transform.rotation.to_scaled_axis().z,
+        transform.translation.xy().as_precise(),
+        transform.rotation.to_scaled_axis().z.as_precise(),
     )
 }
 
 /// Converts a Bevy transform to a Rapier pose.
 #[cfg(feature = "dim3")]
 pub(crate) fn transform_to_iso(transform: &Transform) -> Pose {
-    Pose::from_parts(transform.translation, transform.rotation)
+    Pose::from_parts(
+        transform.translation.as_precise(),
+        transform.rotation.as_precise(),
+    )
 }
 
 #[cfg(test)]

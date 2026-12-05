@@ -7,10 +7,10 @@ use crate::plugin::{
     RapierConfiguration,
 };
 use crate::prelude::{
-    ActiveCollisionTypes, ActiveEvents, ActiveHooks, ColliderDisabled, ColliderMassProperties,
-    ColliderScale, CollidingEntities, CollisionEvent, CollisionGroups, ContactForceEventThreshold,
-    ContactSkin, Friction, MassModifiedEvent, MassProperties, RapierColliderHandle,
-    RapierRigidBodyHandle, Restitution, Sensor, SolverGroups,
+    ActiveCollisionTypes, ActiveEvents, ActiveHooks, AsPrecise, ColliderDisabled,
+    ColliderMassProperties, ColliderScale, CollidingEntities, CollisionEvent, CollisionGroups,
+    ContactForceEventThreshold, ContactSkin, Friction, MassModifiedEvent, MassProperties,
+    RapierColliderHandle, RapierRigidBodyHandle, Real, Restitution, Sensor, SolverGroups,
 };
 use crate::utils;
 use bevy::prelude::*;
@@ -66,18 +66,22 @@ pub fn apply_scale(
     for (mut shape, link, transform, custom_scale) in changed_collider_scales.iter_mut() {
         let config = config.get(link.0).unwrap();
         #[cfg(feature = "dim2")]
-        let effective_scale = match custom_scale {
-            Some(ColliderScale::Absolute(scale)) => *scale,
-            Some(ColliderScale::Relative(scale)) => {
-                *scale * transform.compute_transform().scale.xy()
+        let effective_scale = {
+            let world_scale_xy = AsPrecise::as_precise(transform.compute_transform().scale.xy());
+            match custom_scale {
+                Some(ColliderScale::Absolute(scale)) => *scale,
+                Some(ColliderScale::Relative(scale)) => *scale * world_scale_xy,
+                None => world_scale_xy,
             }
-            None => transform.compute_transform().scale.xy(),
         };
         #[cfg(feature = "dim3")]
-        let effective_scale = match custom_scale {
-            Some(ColliderScale::Absolute(scale)) => *scale,
-            Some(ColliderScale::Relative(scale)) => *scale * transform.compute_transform().scale,
-            None => transform.compute_transform().scale,
+        let effective_scale = {
+            let world_scale = AsPrecise::as_precise(transform.compute_transform().scale);
+            match custom_scale {
+                Some(ColliderScale::Absolute(scale)) => *scale,
+                Some(ColliderScale::Relative(scale)) => *scale * world_scale,
+                None => world_scale,
+            }
         };
 
         if shape.scale != crate::geometry::get_snapped_scale(effective_scale) {
@@ -238,7 +242,7 @@ pub fn apply_collider_user_changes(
             .get_mut(rapier_entity.rapier_context_link.0)
             .expect(RAPIER_CONTEXT_EXPECT_ERROR);
         if let Some(co) = context_colliders.colliders.get_mut(handle.0) {
-            co.set_friction(friction.coefficient);
+            co.set_friction(Real::from(friction.coefficient));
             co.set_friction_combine_rule(friction.combine_rule.into());
         }
     }
@@ -248,7 +252,7 @@ pub fn apply_collider_user_changes(
             .get_mut(rapier_entity.rapier_context_link.0)
             .expect(RAPIER_CONTEXT_EXPECT_ERROR);
         if let Some(co) = context_colliders.colliders.get_mut(handle.0) {
-            co.set_restitution(restitution.coefficient);
+            co.set_restitution(Real::from(restitution.coefficient));
             co.set_restitution_combine_rule(restitution.combine_rule.into());
         }
     }
@@ -258,7 +262,7 @@ pub fn apply_collider_user_changes(
             .get_mut(rapier_entity.rapier_context_link.0)
             .expect(RAPIER_CONTEXT_EXPECT_ERROR);
         if let Some(co) = context_colliders.colliders.get_mut(handle.0) {
-            co.set_contact_skin(contact_skin.0);
+            co.set_contact_skin(Real::from(contact_skin.0));
         }
     }
 
@@ -303,7 +307,7 @@ pub fn apply_collider_user_changes(
             .get_mut(rapier_entity.rapier_context_link.0)
             .expect(RAPIER_CONTEXT_EXPECT_ERROR);
         if let Some(co) = context_colliders.colliders.get_mut(handle.0) {
-            co.set_contact_force_event_threshold(threshold.0);
+            co.set_contact_force_event_threshold(Real::from(threshold.0));
         }
     }
 
@@ -313,8 +317,8 @@ pub fn apply_collider_user_changes(
             .expect(RAPIER_CONTEXT_EXPECT_ERROR);
         if let Some(co) = context_colliders.colliders.get_mut(handle.0) {
             match mprops {
-                ColliderMassProperties::Density(density) => co.set_density(*density),
-                ColliderMassProperties::Mass(mass) => co.set_mass(*mass),
+                ColliderMassProperties::Density(density) => co.set_density(Real::from(*density)),
+                ColliderMassProperties::Mass(mass) => co.set_mass(Real::from(*mass)),
                 ColliderMassProperties::MassProperties(mprops) => {
                     co.set_mass_properties(mprops.into_rapier())
                 }
@@ -457,8 +461,8 @@ pub fn init_colliders(
 
         if let Some(mprops) = mprops {
             builder = match mprops {
-                ColliderMassProperties::Density(density) => builder.density(*density),
-                ColliderMassProperties::Mass(mass) => builder.mass(*mass),
+                ColliderMassProperties::Density(density) => builder.density(Real::from(*density)),
+                ColliderMassProperties::Mass(mass) => builder.mass(Real::from(*mass)),
                 ColliderMassProperties::MassProperties(mprops) => {
                     builder.mass_properties(mprops.into_rapier())
                 }
@@ -479,18 +483,18 @@ pub fn init_colliders(
 
         if let Some(friction) = friction {
             builder = builder
-                .friction(friction.coefficient)
+                .friction(Real::from(friction.coefficient))
                 .friction_combine_rule(friction.combine_rule.into());
         }
 
         if let Some(restitution) = restitution {
             builder = builder
-                .restitution(restitution.coefficient)
+                .restitution(Real::from(restitution.coefficient))
                 .restitution_combine_rule(restitution.combine_rule.into());
         }
 
         if let Some(contact_skin) = contact_skin {
-            builder = builder.contact_skin(contact_skin.0);
+            builder = builder.contact_skin(Real::from(contact_skin.0));
         }
 
         if let Some(collision_groups) = collision_groups {
@@ -502,7 +506,7 @@ pub fn init_colliders(
         }
 
         if let Some(threshold) = contact_force_event_threshold {
-            builder = builder.contact_force_event_threshold(threshold.0);
+            builder = builder.contact_force_event_threshold(Real::from(threshold.0));
         }
         builder = builder.user_data(entity.to_bits() as u128);
 
@@ -940,9 +944,9 @@ mod tests {
         app.update();
 
         #[cfg(feature = "dim2")]
-        let volume = |r: f32| std::f32::consts::PI * r * r;
+        let volume = |r: Real| std::f64::consts::PI as Real * r * r;
         #[cfg(feature = "dim3")]
-        let volume = |r: f32| 4.0 / 3.0 * std::f32::consts::PI * r * r * r;
+        let volume = |r: Real| 4.0 / 3.0 * std::f64::consts::PI as Real * r * r * r;
 
         let props = *app
             .world()
@@ -960,13 +964,13 @@ mod tests {
             assert_eq!(set.volume(Entity::PLACEHOLDER), None);
 
             let aabb = set.compute_aabb(entity).unwrap();
-            approx::assert_relative_eq!(Vect::from(aabb.min), Vect::splat(-0.5));
-            approx::assert_relative_eq!(Vect::from(aabb.max), Vect::splat(0.5));
+            approx::assert_relative_eq!(Vect::from(aabb.min.as_precise()), Vect::splat(-0.5));
+            approx::assert_relative_eq!(Vect::from(aabb.max.as_precise()), Vect::splat(0.5));
 
             let swept = set
                 .compute_swept_aabb(entity, Transform::from_xyz(2.0, 0.0, 0.0))
                 .unwrap();
-            approx::assert_relative_eq!(Vect::from(swept.min), Vect::splat(-0.5));
+            approx::assert_relative_eq!(Vect::from(swept.min.as_precise()), Vect::splat(-0.5));
             approx::assert_relative_eq!(swept.max.x, 2.5);
         });
 

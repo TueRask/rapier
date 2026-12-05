@@ -15,23 +15,25 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [lib]
 path = "../src/lib.rs"
-required-features = ["dim2"]
+required-features = ["dim2", "f32"]
 
 [lints]
 rust.unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(feature, values("dim3", "urdf", "mjcf", "meshloader"))',
+    'cfg(feature, values("dim3", "f64", "urdf", "mjcf", "meshloader"))',
 ] }
 clippy = { needless_lifetimes = "allow" }
 
 [features]
 default = [
     "dim2",
+    "f32",
     "async-collider",
     "debug-render-2d",
     "picking-backend",
     "to-bevy-mesh",
 ]
-dim2 = []
+dim2 = ["f32"]
+f32 = []
 # Alias of the debug-render feature matching this crate's dimension.
 debug-render = ["debug-render-2d"]
 debug-render-2d = [

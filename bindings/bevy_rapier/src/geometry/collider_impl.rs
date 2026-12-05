@@ -17,7 +17,7 @@ use super::{get_snapped_scale, shape_views::*};
 use crate::geometry::ComputedColliderShape;
 #[cfg(feature = "dim3")]
 use crate::geometry::HeightFieldFlags;
-use crate::math::{Real, Rot, Vect};
+use crate::math::{AsSingle, Real, Rot, Vect};
 #[cfg(feature = "dim2")]
 use bevy::shape::{Aabb2d as BevyAabb, BoundingCircle as BevyBoundingSphere};
 #[cfg(feature = "dim3")]
@@ -933,31 +933,35 @@ impl Collider {
     }
 
     /// Computes the axis-aligned bounding box of `self` transformed by the given translation
-    /// and rotation.
+    /// and rotation. Bevy stores the returned bounds in `f32`; use `self.raw.compute_aabb`
+    /// to retain the selected physics precision.
     pub fn aabb(&self, translation: Vect, rotation: Rot) -> BevyAabb {
         let pos = crate::utils::pose_from(translation, rotation);
         let aabb = self.raw.compute_aabb(&pos);
-        BevyAabb::new(aabb.center(), aabb.half_extents())
+        BevyAabb::new(aabb.center().as_single(), aabb.half_extents().as_single())
     }
 
-    /// Computes the axis-aligned bounding box of `self` in its local-space.
+    /// Computes the local bounding box in Bevy's `f32` representation.
+    /// Use `self.raw.compute_local_aabb` for physics-precision bounds.
     pub fn local_aabb(&self) -> BevyAabb {
         let aabb = self.raw.compute_local_aabb();
-        BevyAabb::new(aabb.center(), aabb.half_extents())
+        BevyAabb::new(aabb.center().as_single(), aabb.half_extents().as_single())
     }
 
     /// Computes a bounding sphere (or circle in 2D) of `self` transformed by the given
-    /// translation and rotation.
+    /// translation and rotation. Bevy stores the result in `f32`; use
+    /// `self.raw.compute_bounding_sphere` to retain the selected physics precision.
     pub fn bounding_sphere(&self, translation: Vect, rotation: Rot) -> BevyBoundingSphere {
         let pos = crate::utils::pose_from(translation, rotation);
         let sphere = self.raw.compute_bounding_sphere(&pos);
-        BevyBoundingSphere::new(sphere.center, sphere.radius)
+        BevyBoundingSphere::new(sphere.center.as_single(), sphere.radius.as_single())
     }
 
-    /// Computes a bounding sphere (or circle in 2D) of `self` in its local-space.
+    /// Computes the local bounding sphere (or circle in 2D) in Bevy's `f32` representation.
+    /// Use `self.raw.compute_local_bounding_sphere` for physics-precision bounds.
     pub fn local_bounding_sphere(&self) -> BevyBoundingSphere {
         let sphere = self.raw.compute_local_bounding_sphere();
-        BevyBoundingSphere::new(sphere.center, sphere.radius)
+        BevyBoundingSphere::new(sphere.center.as_single(), sphere.radius.as_single())
     }
 
     /// Computes the mass properties of `self`, assuming it has the given uniform density.
@@ -1156,7 +1160,8 @@ mod tests {
     #[cfg(feature = "dim3")]
     const ROT_ID: Rot = Rot::IDENTITY;
 
-    fn assert_approx_eq(a: Real, b: Real) {
+    fn assert_approx_eq(a: impl Into<f64>, b: impl Into<f64>) {
+        let (a, b) = (a.into(), b.into());
         assert!((a - b).abs() < 1.0e-4, "{a} != {b}");
     }
 
@@ -1387,9 +1392,12 @@ mod tests {
 
         let mprops = collider.mass_properties(2.0);
         #[cfg(feature = "dim2")]
-        assert_approx_eq(mprops.mass, 2.0 * core::f32::consts::PI);
+        assert_approx_eq(mprops.mass, 2.0 * (core::f64::consts::PI as Real));
         #[cfg(feature = "dim3")]
-        assert_approx_eq(mprops.mass, 2.0 * 4.0 / 3.0 * core::f32::consts::PI);
+        assert_approx_eq(
+            mprops.mass,
+            2.0 * 4.0 / 3.0 * (core::f64::consts::PI as Real),
+        );
     }
 
     #[test]

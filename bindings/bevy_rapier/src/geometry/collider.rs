@@ -3,7 +3,6 @@ use std::fmt;
 #[cfg(all(feature = "dim3", feature = "async-collider"))]
 use {
     crate::geometry::{FillMode, MeshConverter, TriMeshFlags, VHACDParameters},
-    crate::math::Real,
     bevy::platform::collections::HashMap,
 };
 
@@ -17,7 +16,7 @@ use rapier::prelude::{
 };
 
 use crate::dynamics::{CoefficientCombineRule, MassProperties};
-use crate::math::Vect;
+use crate::math::{Real, Vect};
 
 #[cfg(doc)]
 use rapier::{dynamics::RigidBody, geometry::ContactForceEvent};
@@ -203,13 +202,13 @@ impl Default for ColliderMassProperties {
 #[reflect(Component, Default, PartialEq)]
 pub struct ReadColliderMassProperties {
     /// The volume (in 3D) or area (in 2D) of the collider's shape.
-    pub volume: f32,
+    pub volume: Real,
     /// The density of the collider.
     ///
     /// If the collider's mass was set explicitly, this is the mass divided by the volume.
-    pub density: f32,
+    pub density: Real,
     /// The mass of the collider.
-    pub mass: f32,
+    pub mass: Real,
     /// The mass properties of the collider, expressed in the collider's local-space.
     pub local_mass_properties: MassProperties,
 }
@@ -727,9 +726,9 @@ pub struct ColliderDisabled;
 /// We restrict the scaling increment to 1.0e-4, to avoid numerical jitter
 /// due to the extraction of scaling factor from the GlobalTransform matrix.
 pub fn get_snapped_scale(scale: Vect) -> Vect {
-    fn snap_value(new: f32) -> f32 {
-        const PRECISION: f32 = 1.0e4;
-        (new * PRECISION).round() / PRECISION
+    fn snap_value(new: Real) -> Real {
+        let precision: Real = 1.0e4;
+        (new * precision).round() / precision
     }
 
     Vect {

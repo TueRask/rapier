@@ -96,6 +96,9 @@ pub fn sync_removals(
         let rigidbody_set = &mut *rigidbody_set;
 
         let _ = rigidbody_set.last_body_transform_set.remove(&handle);
+        let _ = rigidbody_set
+            .last_body_physics_transform_set
+            .remove(&handle);
         rigidbody_set.bodies.remove(
             handle,
             &mut context.islands,
@@ -115,6 +118,9 @@ pub fn sync_removals(
             let joints = &mut *joints;
             let rigidbody_set = &mut *rigidbody_set;
             let _ = rigidbody_set.last_body_transform_set.remove(&handle);
+            let _ = rigidbody_set
+                .last_body_physics_transform_set
+                .remove(&handle);
             rigidbody_set.bodies.remove(
                 handle,
                 &mut context.islands,

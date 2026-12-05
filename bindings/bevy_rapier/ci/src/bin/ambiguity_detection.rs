@@ -48,6 +48,16 @@ fn main() {
         false,
         0,
     );
+    for physics in [
+        bevy_rapier3d_f64::plugin::RapierPhysicsPlugin::<()>::default(),
+        bevy_rapier3d_f64::plugin::RapierPhysicsPlugin::<()>::default().in_fixed_schedule(),
+    ] {
+        check_ambiguities(
+            (physics, bevy_rapier3d_f64::prelude::RapierPickingPlugin),
+            false,
+            0,
+        );
+    }
 }
 
 fn check_ambiguities<M>(plugin: impl Plugins<M>, set_logger: bool, ambiguities_expected: usize) {

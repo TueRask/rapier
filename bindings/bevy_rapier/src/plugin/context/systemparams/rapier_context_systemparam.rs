@@ -442,7 +442,7 @@ mod query_pipeline {
         pub fn project_point(
             &self,
             point: Vect,
-            max_dist: f32,
+            max_dist: Real,
             solid: bool,
             filter: QueryFilter,
         ) -> Option<(Entity, PointProjection)> {
@@ -760,7 +760,7 @@ mod query_pipeline {
         pub fn project_point(
             &self,
             point: Vect,
-            max_dist: f32,
+            max_dist: Real,
             solid: bool,
             filter: QueryFilter,
         ) -> Option<(Entity, PointProjection)> {
@@ -807,7 +807,7 @@ mod rigidbody_set {
         }
 
         /// Shortcut to [`RapierRigidBodySet::impulse_revolute_joint_angle`].
-        pub fn impulse_revolute_joint_angle(&self, entity: Entity) -> Option<f32> {
+        pub fn impulse_revolute_joint_angle(&self, entity: Entity) -> Option<crate::math::Real> {
             self.rigidbody_set
                 .impulse_revolute_joint_angle(self.joints, entity)
         }
@@ -831,7 +831,7 @@ mod rigidbody_set {
         }
 
         /// Shortcut to [`RapierRigidBodySet::impulse_revolute_joint_angle`].
-        pub fn impulse_revolute_joint_angle(&self, entity: Entity) -> Option<f32> {
+        pub fn impulse_revolute_joint_angle(&self, entity: Entity) -> Option<crate::math::Real> {
             self.rigidbody_set
                 .impulse_revolute_joint_angle(&self.joints, entity)
         }
@@ -1302,11 +1302,11 @@ mod tests {
 
     #[cfg(feature = "dim2")]
     fn quarter_turn() -> Rot {
-        std::f32::consts::FRAC_PI_2
+        std::f64::consts::FRAC_PI_2 as Real
     }
     #[cfg(feature = "dim3")]
     fn quarter_turn() -> Rot {
-        Rot::from_rotation_z(std::f32::consts::FRAC_PI_2)
+        Rot::from_rotation_z(std::f64::consts::FRAC_PI_2 as Real)
     }
 
     #[cfg(feature = "dim2")]
@@ -1318,7 +1318,7 @@ mod tests {
         Collider::cuboid(0.5, 0.5, 0.5)
     }
 
-    fn transform_at(x: Real, y: Real) -> Transform {
+    fn transform_at(x: f32, y: f32) -> Transform {
         Transform::from_xyz(x, y, 0.0)
     }
 

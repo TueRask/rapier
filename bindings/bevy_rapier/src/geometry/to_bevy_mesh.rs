@@ -16,7 +16,7 @@ use bevy::{
     prelude::{Mesh, MeshBuilder},
 };
 
-use crate::math::{Real, Vect};
+use crate::math::{AsSingle, Real, Vect};
 use rapier::prelude::{Capsule, TypedShape};
 
 /// Half-size of the finite square (in 3D) or segment (in 2D) generated to represent the
@@ -34,9 +34,15 @@ pub const ROUND_SHAPE_CIRCLE_SUBDIVISIONS: u32 = 16;
 
 fn position_attribute(vertices: &[Vect]) -> Vec<[f32; 3]> {
     #[cfg(feature = "dim2")]
-    return vertices.iter().map(|pt| [pt.x, pt.y, 0.0]).collect();
+    return vertices
+        .iter()
+        .map(|pt| pt.as_single().extend(0.0).to_array())
+        .collect();
     #[cfg(feature = "dim3")]
-    return vertices.iter().map(|pt| [pt.x, pt.y, pt.z]).collect();
+    return vertices
+        .iter()
+        .map(|pt| pt.as_single().to_array())
+        .collect();
 }
 
 /// Builds a [`PrimitiveTopology::TriangleList`] mesh from a vertex and index buffer.
@@ -128,7 +134,7 @@ pub fn typed_shape_to_mesh(typed_shape: &TypedShape) -> Option<Mesh> {
         TypedShape::Ball(ball) => ball.mesh_builder().build(),
         TypedShape::Cuboid(cuboid) => {
             // FIXME: bevy 0.16 will expose a builder for cuboids: https://github.com/bevyengine/bevy/pull/17454
-            let half_extents = cuboid.half_extents;
+            let half_extents = cuboid.half_extents.as_single();
             #[cfg(feature = "dim2")]
             let mesh = bevy::prelude::Rectangle::new(half_extents.x * 2.0, half_extents.y * 2.0);
             #[cfg(feature = "dim3")]
@@ -143,9 +149,9 @@ pub fn typed_shape_to_mesh(typed_shape: &TypedShape) -> Option<Mesh> {
         TypedShape::Segment(segment) => line_list_mesh(&[segment.a, segment.b], [[0, 1]]),
         TypedShape::Triangle(triangle) => {
             // FIXME: bevy 0.16 will expose a builder for triangles: https://github.com/bevyengine/bevy/pull/17454
-            let a = triangle.a;
-            let b = triangle.b;
-            let c = triangle.c;
+            let a = triangle.a.as_single();
+            let b = triangle.b.as_single();
+            let c = triangle.c.as_single();
             #[cfg(feature = "dim2")]
             let mesh = bevy::prelude::Triangle3d::new(
                 bevy::prelude::Vec3::new(a.x, a.y, 0.0),
@@ -197,8 +203,9 @@ pub fn typed_shape_to_mesh(typed_shape: &TypedShape) -> Option<Mesh> {
             #[cfg(feature = "dim3")]
             {
                 PlaneMeshBuilder::new(
-                    bevy::prelude::Dir3::new(half_space.normal).unwrap_or(bevy::prelude::Dir3::Y),
-                    bevy::prelude::Vec2::splat(HALF_SPACE_MESH_HALF_SIZE * 2.0),
+                    bevy::prelude::Dir3::new(half_space.normal.as_single())
+                        .unwrap_or(bevy::prelude::Dir3::Y),
+                    bevy::prelude::Vec2::splat(HALF_SPACE_MESH_HALF_SIZE.as_single() * 2.0),
                 )
                 .build()
             }
@@ -346,7 +353,7 @@ impl ToMeshBuilder for &Ball {
     type MeshBuilder = CircleMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        CircleMeshBuilder::new(self.radius, 16)
+        CircleMeshBuilder::new(self.radius.as_single(), 16)
     }
 }
 
@@ -355,17 +362,20 @@ impl ToMeshBuilder for &Ball {
     type MeshBuilder = SphereMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        SphereMeshBuilder::new(self.radius, bevy::mesh::SphereKind::Ico { subdivisions: 1 })
+        SphereMeshBuilder::new(
+            self.radius.as_single(),
+            bevy::mesh::SphereKind::Ico { subdivisions: 1 },
+        )
     }
 }
 
 #[cfg(feature = "dim3")]
-impl ToMeshBuilder for &rapier3d::prelude::HalfSpace {
+impl ToMeshBuilder for &rapier::prelude::HalfSpace {
     type MeshBuilder = PlaneMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
         PlaneMeshBuilder::new(
-            bevy::prelude::Dir3::new(self.normal).unwrap_or(bevy::prelude::Dir3::Y),
+            bevy::prelude::Dir3::new(self.normal.as_single()).unwrap_or(bevy::prelude::Dir3::Y),
             bevy::prelude::Vec2::ONE,
         )
     }
@@ -376,7 +386,11 @@ impl ToMeshBuilder for &Capsule {
     type MeshBuilder = Capsule2dMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        bevy::mesh::Capsule2dMeshBuilder::new(self.radius, self.height(), 10)
+        bevy::mesh::Capsule2dMeshBuilder::new(
+            self.radius.as_single(),
+            self.height().as_single(),
+            10,
+        )
     }
 }
 
@@ -385,7 +399,12 @@ impl ToMeshBuilder for &Capsule {
     type MeshBuilder = Capsule3dMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        bevy::mesh::Capsule3dMeshBuilder::new(self.radius, self.height(), 10, 10)
+        bevy::mesh::Capsule3dMeshBuilder::new(
+            self.radius.as_single(),
+            self.height().as_single(),
+            10,
+            10,
+        )
     }
 }
 #[cfg(feature = "dim3")]
@@ -393,7 +412,11 @@ impl ToMeshBuilder for &Cone {
     type MeshBuilder = ConeMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        bevy::mesh::ConeMeshBuilder::new(self.radius, self.half_height * 2.0, 16)
+        bevy::mesh::ConeMeshBuilder::new(
+            self.radius.as_single(),
+            (self.half_height * 2.0).as_single(),
+            16,
+        )
     }
 }
 
@@ -402,7 +425,11 @@ impl ToMeshBuilder for &Cylinder {
     type MeshBuilder = CylinderMeshBuilder;
 
     fn mesh_builder(&self) -> Self::MeshBuilder {
-        bevy::mesh::CylinderMeshBuilder::new(self.radius, self.half_height * 2.0, 16)
+        bevy::mesh::CylinderMeshBuilder::new(
+            self.radius.as_single(),
+            (self.half_height * 2.0).as_single(),
+            16,
+        )
     }
 }
 
@@ -487,7 +514,7 @@ mod tests {
     #[test]
     fn halfspace_mesh() {
         let mesh = to_mesh(&Collider::halfspace(Vect::Y).unwrap());
-        assert!((max_coord(&mesh, 0) - HALF_SPACE_MESH_HALF_SIZE).abs() < 1.0e-3);
+        assert!((max_coord(&mesh, 0) - HALF_SPACE_MESH_HALF_SIZE.as_single()).abs() < 1.0e-3);
         assert!(max_coord(&mesh, 1).abs() < 1.0e-3);
     }
 

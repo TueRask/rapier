@@ -679,6 +679,7 @@ pub fn writeback_multibody_joint_states(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::Real;
     use crate::prelude::*;
     use bevy::time::{TimePlugin, TimeUpdateStrategy};
 
@@ -694,6 +695,12 @@ mod tests {
         ));
         app.finish();
         app.update();
+        let world = app.world_mut();
+        world
+            .query::<&mut RapierConfiguration>()
+            .single_mut(world)
+            .unwrap()
+            .physics_transform_routing = PhysicsTransformRouting::GlobalTransform;
         app
     }
 
@@ -703,9 +710,13 @@ mod tests {
         }
     }
 
-    fn spawn_body(app: &mut App, body: RigidBody, x: f32, y: f32) -> Entity {
+    fn spawn_body(app: &mut App, body: RigidBody, x: Real, y: Real) -> Entity {
         app.world_mut()
-            .spawn((Transform::from_xyz(x, y, 0.0), body, Collider::ball(0.1)))
+            .spawn((
+                Transform::from_xyz(x.as_single(), y.as_single(), 0.0),
+                body,
+                Collider::ball(0.1),
+            ))
             .id()
     }
 
@@ -992,8 +1003,8 @@ mod tests {
     #[cfg(feature = "dim3")]
     #[test]
     fn spherical_joint_frames() {
-        let basis1 = Quat::from_rotation_z(0.5);
-        let basis2 = Quat::from_rotation_x(-0.3);
+        let basis1 = Rot::from_rotation_z(0.5);
+        let basis2 = Rot::from_rotation_x(-0.3);
         let joint = SphericalJointBuilder::new()
             .local_anchor1(Vect::X)
             .local_basis1(basis1)
@@ -1056,7 +1067,7 @@ mod tests {
         f(&mut bodies, &mut joints)
     }
 
-    fn vect(x: f32, y: f32) -> Vect {
+    fn vect(x: Real, y: Real) -> Vect {
         #[cfg(feature = "dim2")]
         return Vect::new(x, y);
         #[cfg(feature = "dim3")]
@@ -1313,7 +1324,7 @@ mod tests {
         let rotation = app.world().get::<Transform>(arm).unwrap().rotation;
         let (_, _, body_angle) = rotation.to_euler(EulerRot::XYZ);
         assert!(
-            (body_angle - angle).abs() < 1.0e-3,
+            (body_angle.as_precise() - angle).abs() < 1.0e-3,
             "{body_angle} vs {angle}"
         );
         #[cfg(feature = "dim2")]
@@ -1321,7 +1332,7 @@ mod tests {
         #[cfg(feature = "dim3")]
         assert!(state
             .rotation
-            .abs_diff_eq(Quat::from_rotation_x(angle), 1.0e-3));
+            .abs_diff_eq(Rot::from_rotation_x(angle), 1.0e-3));
 
         let from_context = with_joints(&mut app, |_, joints| {
             joints.multibody_joint_state(arm).unwrap()

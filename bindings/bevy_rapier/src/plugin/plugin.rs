@@ -175,7 +175,11 @@ where
                     // TODO: joints and colliders might be parallelizable.
                     systems::apply_multibody_joint_properties.in_set(RapierBevyComponentApply),
                     systems::apply_initial_rigid_body_impulses.in_set(RapierBevyComponentApply),
-                    systems::apply_rigid_body_user_changes.in_set(RapierBevyComponentApply),
+                    (
+                        systems::apply_rigid_body_user_changes,
+                        systems::apply_physics_transform_user_changes,
+                    )
+                        .in_set(RapierBevyComponentApply),
                     systems::apply_soft_body_user_changes.in_set(RapierBevyComponentApply),
                     systems::apply_soft_body_cluster_changes.in_set(RapierBevyComponentApply),
                     // Controllers act on the rigid-bodies' up-to-date state, right before the step.
@@ -192,9 +196,14 @@ where
                 .into_configs(),
             PhysicsSet::Writeback => (
                 systems::update_colliding_entities,
-                systems::writeback_rigid_bodies,
+                (
+                    systems::writeback_rigid_bodies,
+                    systems::writeback_physics_transform,
+                ),
                 // Each writeback write to different properties.
-                systems::writeback_mass_properties.ambiguous_with(systems::writeback_rigid_bodies),
+                systems::writeback_mass_properties
+                    .ambiguous_with(systems::writeback_rigid_bodies)
+                    .ambiguous_with(systems::writeback_physics_transform),
                 systems::writeback_collider_mass_properties,
                 systems::writeback_impulse_joint_impulses,
                 systems::writeback_multibody_joint_states,
@@ -207,6 +216,7 @@ where
                 )
                     .chain()
                     .after(systems::writeback_rigid_bodies)
+                    .after(systems::writeback_physics_transform)
                     .after(systems::writeback_mass_properties)
                     .after(systems::writeback_collider_mass_properties)
                     .after(systems::writeback_impulse_joint_impulses)
@@ -302,6 +312,8 @@ where
             .register_type::<RapierConfiguration>()
             .register_type::<SimulationMode>()
             .register_type::<BroadPhaseOptimizationStrategy>()
+            .register_type::<PhysicsTransform>()
+            .register_type::<PhysicsTransformRouting>()
             .register_type::<SimulationToRenderTime>()
             .register_type::<DefaultRapierContext>()
             .register_type::<RapierContextInitialization>()
@@ -493,6 +505,7 @@ impl RapierContextInitialization {
     ///
     /// The default gravity is automatically scaled by that length unit.
     pub fn default_with_length_unit(length_unit: f32) -> Self {
+        let length_unit = crate::math::Real::from(length_unit);
         let integration_parameters = IntegrationParameters {
             length_unit,
             ..default()
@@ -804,7 +817,7 @@ mod test {
             let mut config = config.single_mut().unwrap();
             *config = RapierConfiguration {
                 force_update_from_transform_changes: true,
-                ..RapierConfiguration::new(1f32)
+                ..RapierConfiguration::new(1.0)
             };
         }
 
@@ -813,7 +826,7 @@ mod test {
                 .spawn(Transform::from_scale(Vec3::splat(5f32)))
                 .id();
             let mut entity_commands = commands.spawn((
-                Collider::ball(1f32),
+                Collider::ball(1.0),
                 Transform::from_translation(Vec3::new(200f32, 100f32, 3f32)),
                 RigidBody::Fixed,
             ));

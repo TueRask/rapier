@@ -1,6 +1,12 @@
+use crate::math::Real;
 use crate::plugin::context::{
     RapierContextColliders, RapierContextJoints, RapierContextSimulation, RapierRigidBodySet,
 };
+use crate::plugin::render_bridge::RenderOrigin;
+#[cfg(feature = "dim2")]
+use bevy::math::DVec2;
+#[cfg(feature = "dim3")]
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use rapier::math::Vector;
@@ -134,6 +140,11 @@ impl From<DebugRenderModeFlags> for DebugRenderMode {
 /// Plugin rensponsible for rendering (using lines) what Rapier "sees" when performing
 /// its physics simulation. This is typically useful to check proper
 /// alignment between colliders and your own visual assets.
+///
+/// When a [`RenderOrigin`] resource is present (for example after adding
+/// [`crate::plugin::PhysicsTransformRenderBridgePlugin`]), debug lines are re-centered by
+/// subtracting that origin in `f64` before narrowing to `f32`, matching camera-relative
+/// [`Transform`] output from the render bridge.
 pub struct RapierDebugRenderPlugin {
     /// Whether to show debug gizmos for all colliders.
     ///
@@ -257,7 +268,7 @@ struct DebugRenderSyncState {
 }
 
 /// Multiplies the length-like fields of `style` by `length_unit`.
-fn scale_style(mut style: DebugRenderStyle, length_unit: f32) -> DebugRenderStyle {
+fn scale_style(mut style: DebugRenderStyle, length_unit: Real) -> DebugRenderStyle {
     style.rigid_body_axes_length *= length_unit;
     style.contact_normal_length *= length_unit;
     style.pseudo_normal_length *= length_unit;
@@ -302,6 +313,17 @@ struct BevyLinesRenderBackend<'world, 'state, 'world2, 'state2, 'q, 'p> {
     overrides: &'q Query<'world, 'state, DebugOverrides>,
     default_collider_debug: ColliderDebug,
     gizmos: &'p mut Gizmos<'world2, 'state2>,
+    render_origin: RenderOrigin,
+}
+
+#[cfg(feature = "dim2")]
+fn debug_point_to_gizmo(v: Vector, origin: DVec2) -> Vec3 {
+    (DVec2::from(v) - origin).as_vec2().extend(0.0)
+}
+
+#[cfg(feature = "dim3")]
+fn debug_point_to_gizmo(v: Vector, origin: DVec3) -> Vec3 {
+    (DVec3::from(v) - origin).as_vec3()
 }
 
 impl<'world, 'state, 'world2, 'state2, 'q, 'p>
@@ -374,22 +396,11 @@ impl<'world, 'state, 'world2, 'state2, 'q, 'p> DebugRenderBackend
         }
     }
 
-    #[cfg(feature = "dim2")]
     fn draw_line(&mut self, object: DebugRenderObject, a: Vector, b: Vector, color: [f32; 4]) {
         let color = self.object_color(object, color);
         self.gizmos.line(
-            [a.x, a.y, 0.0].into(),
-            [b.x, b.y, 0.0].into(),
-            Color::hsla(color[0], color[1], color[2], color[3]),
-        )
-    }
-
-    #[cfg(feature = "dim3")]
-    fn draw_line(&mut self, object: DebugRenderObject, a: Vector, b: Vector, color: [f32; 4]) {
-        let color = self.object_color(object, color);
-        self.gizmos.line(
-            [a.x, a.y, a.z].into(),
-            [b.x, b.y, b.z].into(),
+            debug_point_to_gizmo(a, self.render_origin.position),
+            debug_point_to_gizmo(b, self.render_origin.position),
             Color::hsla(color[0], color[1], color[2], color[3]),
         )
     }
@@ -404,6 +415,7 @@ fn debug_render_scene(
     )>,
     mut render_context: ResMut<DebugRenderContext>,
     mut sync_state: ResMut<DebugRenderSyncState>,
+    render_origin: Option<Res<RenderOrigin>>,
     mut gizmos: Gizmos,
     overrides: Query<DebugOverrides>,
 ) {
@@ -414,11 +426,13 @@ fn debug_render_scene(
     let render_context = &mut *render_context;
     render_context.sync_pipeline(&mut sync_state);
 
+    let render_origin = render_origin.as_deref().copied().unwrap_or_default();
     for (rapier_context, rapier_context_colliders, joints, rigidbody_set) in rapier_context.iter() {
         let mut backend = BevyLinesRenderBackend {
             overrides: &overrides,
             default_collider_debug: render_context.default_collider_debug,
             gizmos: &mut gizmos,
+            render_origin,
         };
 
         if render_context.scale_lengths_by_length_unit {

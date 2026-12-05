@@ -1,6 +1,6 @@
 use crate::control::ControllerFilterPredicate;
 use crate::geometry::CollisionGroups;
-use crate::math::{Real, Vect};
+use crate::math::{AsSingle, Real, Rot, Vect};
 use crate::reflect::WheelTuningWrapper;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
@@ -126,10 +126,11 @@ impl VehicleWheel {
     pub fn local_transform(&self) -> Transform {
         let translation =
             self.chassis_connection_point + self.direction * self.state.suspension_length;
-        let steering = Quat::from_axis_angle(-self.direction.normalize_or_zero(), self.steering);
+        let steering = Rot::from_axis_angle(-self.direction.normalize_or_zero(), self.steering);
         // Rolling forward along `normal × axle` is a negative rotation around the axle.
-        let spin = Quat::from_axis_angle(self.axle.normalize_or_zero(), -self.state.rotation);
-        Transform::from_translation(translation).with_rotation(steering * spin)
+        let spin = Rot::from_axis_angle(self.axle.normalize_or_zero(), -self.state.rotation);
+        Transform::from_translation(translation.as_single())
+            .with_rotation((steering * spin).as_single())
     }
 
     pub(crate) fn sync_to_raw(&self, raw: &mut rapier::control::Wheel) {

@@ -67,8 +67,7 @@ impl From<RapierAxesMask> for AxesMask {
 /// The world-space pose and velocities a [`PdController`] or [`PidController`] drives its
 /// rigid-body toward.
 ///
-/// The target pose is the pose of the rigid-body itself (i.e. its `GlobalTransform` translation
-/// and rotation), not the pose of its center of mass.
+/// The target translation and rotation apply to the rigid-body's origin in physics world space.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Reflect)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[reflect(Default, PartialEq, Debug)]

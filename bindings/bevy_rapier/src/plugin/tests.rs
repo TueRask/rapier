@@ -221,6 +221,7 @@ fn check_collision_only_mode(sensors: bool) {
     app.update();
     configure(&mut app, |config| {
         config.simulation_mode = SimulationMode::CollisionOnly;
+        config.physics_transform_routing = PhysicsTransformRouting::GlobalTransform;
     });
     let [body1, body2, kinematic, fixed] = spawn_collision_only_scene(&mut app, sensors);
 
@@ -489,6 +490,7 @@ fn broad_phase_optimization_strategy_is_applied() {
 fn configuration_serialization_round_trip() {
     let config = RapierConfiguration {
         simulation_mode: SimulationMode::CollisionOnly,
+        physics_transform_routing: PhysicsTransformRouting::GlobalTransform,
         num_threads: Some(3),
         ..RapierConfiguration::new(2.0)
     };
@@ -497,6 +499,21 @@ fn configuration_serialization_round_trip() {
     assert_eq!(restored.gravity, config.gravity);
     assert_eq!(restored.simulation_mode, config.simulation_mode);
     assert_eq!(restored.num_threads, config.num_threads);
+    assert_eq!(
+        restored.physics_transform_routing,
+        config.physics_transform_routing
+    );
+
+    let mut legacy = serde_json::to_value(config).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("physics_transform_routing");
+    let restored: RapierConfiguration = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        restored.physics_transform_routing,
+        PhysicsTransformRouting::default()
+    );
 
     let timestep = TimestepMode::Interpolated {
         dt: 0.5,

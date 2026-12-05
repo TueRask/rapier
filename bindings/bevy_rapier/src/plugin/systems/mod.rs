@@ -4,6 +4,7 @@ mod character_controller;
 mod collider;
 mod joint;
 mod multiple_rapier_contexts;
+mod physics_transform;
 mod pid_controller;
 mod remove;
 mod rigid_body;
@@ -11,6 +12,8 @@ mod soft_body;
 #[cfg(feature = "dim3")]
 mod vehicle_controller;
 mod writeback;
+
+pub use physics_transform::*;
 
 pub use character_controller::*;
 pub use collider::*;

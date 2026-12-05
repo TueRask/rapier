@@ -18,6 +18,31 @@ pub use rapier::dynamics::FrictionModel;
 /// and [`RapierContextInitialization`](crate::plugin::RapierContextInitialization)).
 pub use rapier::dynamics::IntegrationParameters;
 
+/// Selects whether pose sync uses [`bevy::prelude::GlobalTransform`] or [`crate::dynamics::PhysicsTransform`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(PartialEq)]
+#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+pub enum PhysicsTransformRouting {
+    /// Read and write rigid-body poses via Bevy transforms (default for `f32` Rapier).
+    GlobalTransform,
+    /// Read and write rigid-body poses via [`crate::dynamics::PhysicsTransform`].
+    PhysicsTransform,
+}
+
+#[allow(clippy::derivable_impls)] // Default differs between `f32` and `f64` crate builds.
+impl Default for PhysicsTransformRouting {
+    fn default() -> Self {
+        #[cfg(feature = "f64")]
+        {
+            Self::PhysicsTransform
+        }
+        #[cfg(feature = "f32")]
+        {
+            Self::GlobalTransform
+        }
+    }
+}
+
 /// The different ways of adjusting the timestep length each frame.
 #[derive(Copy, Clone, Debug, PartialEq, Resource)]
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -26,7 +51,7 @@ pub enum TimestepMode {
     /// `dt` seconds at each Bevy tick by performing `substeps` of length `dt / substeps`.
     Fixed {
         /// The physics simulation will be advanced by this total amount at each Bevy tick.
-        dt: f32,
+        dt: Real,
         /// This number of substeps of length `dt / substeps` will be performed at each Bevy tick.
         substeps: usize,
     },
@@ -37,10 +62,10 @@ pub enum TimestepMode {
     /// where this is zero (e.g. the first tick, or `time_scale == 0.0`).
     Variable {
         /// Maximum amount of time the physics simulation may be advanced at each Bevy tick.
-        max_dt: f32,
+        max_dt: Real,
         /// Multiplier controlling if the physics simulation should advance faster (> 1.0),
         /// at the same speed (= 1.0) or slower (< 1.0) than the real time.
-        time_scale: f32,
+        time_scale: Real,
         /// The number of substeps that will be performed at each tick.
         substeps: usize,
     },
@@ -51,10 +76,10 @@ pub enum TimestepMode {
     Interpolated {
         /// The physics simulation will be advanced by this total amount at each Bevy tick, unless
         /// the physics simulation time is ahead of a the real time.
-        dt: f32,
+        dt: Real,
         /// Multiplier controlling if the physics simulation should advance faster (> 1.0),
         /// at the same speed (= 1.0) or slower (< 1.0) than the real time.
-        time_scale: f32,
+        time_scale: Real,
         /// The number of substeps that will be performed whenever the physics simulation is advanced.
         substeps: usize,
     },
@@ -145,6 +170,9 @@ pub struct RapierConfiguration {
     /// usually Rayon’s global pool. Changes are applied before the next simulation step. This
     /// is ignored unless the `parallel` feature is enabled (and `unsync-callbacks` is not).
     pub num_threads: Option<usize>,
+    /// Selects rigid-body pose read/write path for this physics context.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub physics_transform_routing: PhysicsTransformRouting,
 }
 
 impl RapierConfiguration {
@@ -162,6 +190,7 @@ impl RapierConfiguration {
             force_update_from_transform_changes: false,
             simulation_mode: SimulationMode::Full,
             num_threads: None,
+            physics_transform_routing: PhysicsTransformRouting::default(),
         }
     }
 }

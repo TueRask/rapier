@@ -127,11 +127,13 @@ mod tests {
         }
 
         let translation = |entity: Entity| {
-            let t = app.world().get::<Transform>(entity).unwrap().translation;
-            #[cfg(feature = "dim2")]
-            return t.truncate();
-            #[cfg(feature = "dim3")]
-            return t;
+            let context = app
+                .world()
+                .get::<RapierContextEntityLink>(entity)
+                .unwrap()
+                .0;
+            let bodies = app.world().get::<RapierRigidBodySet>(context).unwrap();
+            Vect::from(bodies.bodies[bodies.entity2body()[&entity]].translation())
         };
         let pid_error = (translation(controlled) - target).length();
         let pd_error = (translation(pd_controlled) - Vect::X * 10.0 - target).length();
